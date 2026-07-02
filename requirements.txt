@@ -1,0 +1,4 @@
+datasets
+openai
+python-dotenv
+tqdm
