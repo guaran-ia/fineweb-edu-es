@@ -466,6 +466,22 @@ def main() -> None:
 
     print(f"Output saved to: {output_path}")
 
+    # FIXME: Workaround for Helsinki-NLP/fineweb-edu-translated ("spa").
+    # The output file is written correctly, but this dataset can trigger a
+    # PyGILState_Release / segmentation fault during Python interpreter shutdown.
+    # A minimal load_dataset(..., "spa", streaming=True) reproduction shows that
+    # the issue happens even without Azure/refinement logic, so it is likely
+    # related to datasets/pyarrow finalization.
+    #
+    # If this is fixed later by dependency updates or another dataset loading
+    # strategy, remove this forced exit and let Python shut down normally.
+    if args.dataset == "helsinki":
+        import sys
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
 
 if __name__ == "__main__":
     main()
