@@ -19,8 +19,25 @@ LANGUAGE_CODE = "spa"
 MAX_COMPLETION_TOKENS = 8192
 
 
+def normalize_text(value: Any) -> str:
+    """
+    Convert a value to safe text.
+
+    Dataset fields are expected to be strings, but this protects the
+    pipeline from None values or malformed records with non-string text.
+    """
+
+    if value is None:
+        return ""
+
+    if isinstance(value, str):
+        return value
+
+    return str(value)
+
+
 def truncate_text(
-    text: str,
+    text: Any,
     max_chars: Optional[int],
 ) -> Tuple[str, bool]:
     """
@@ -35,7 +52,7 @@ def truncate_text(
         - whether truncation occurred.
     """
 
-    clean_text = text.strip()
+    clean_text = normalize_text(text).strip()
 
     if (
         max_chars is None
@@ -65,7 +82,7 @@ def truncate_text(
 def refine_text(
     client: Any,
     deployment: str,
-    text: str,
+    text: Any,
 ) -> Tuple[str, Optional[str]]:
     """
     Refine a document using Azure OpenAI.
@@ -74,7 +91,9 @@ def refine_text(
         A tuple containing the refined text and the Azure finish reason.
     """
 
-    if not text.strip():
+    clean_text = normalize_text(text).strip()
+
+    if not clean_text:
         return "", None
 
     response = client.chat.completions.create(
@@ -89,7 +108,7 @@ def refine_text(
             },
             {
                 "role": "user",
-                "content": text,
+                "content": clean_text,
             },
         ],
         max_completion_tokens=MAX_COMPLETION_TOKENS,
@@ -99,7 +118,7 @@ def refine_text(
         return "", None
 
     choice = response.choices[0]
-    refined_text = choice.message.content or ""
+    refined_text = normalize_text(choice.message.content)
 
     return refined_text.strip(), choice.finish_reason
 
@@ -148,8 +167,8 @@ def get_record_url(record: Dict[str, Any]) -> str:
 
 def build_output_record(
     record: Dict[str, Any],
-    input_text: str,
-    refined_text: str,
+    input_text: Any,
+    refined_text: Any,
     status: str,
     refinement_model: Optional[str],
     was_truncated: bool = False,
@@ -158,7 +177,9 @@ def build_output_record(
 ) -> Dict[str, Any]:
     """Build the JSON-serializable output record."""
 
-    original_text = record.get("text", "") or ""
+    original_text = normalize_text(record.get("text"))
+    input_text = normalize_text(input_text)
+    refined_text = normalize_text(refined_text)
 
     return {
         "id": get_record_id(record),
@@ -409,7 +430,7 @@ def main() -> None:
                 )
                 continue
 
-            original_text = record.get("text", "") or ""
+            original_text = normalize_text(record.get("text"))
 
             input_text, was_truncated = truncate_text(
                 text=original_text,
