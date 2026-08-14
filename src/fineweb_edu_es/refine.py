@@ -18,6 +18,10 @@ LANGUAGE_NAME = "Spanish"
 LANGUAGE_CODE = "spa"
 MAX_COMPLETION_TOKENS = 8192
 
+DEFAULT_MAX_RETRIES = 3
+INITIAL_RETRY_DELAY_SECONDS = 2.0
+RETRY_BACKOFF_FACTOR = 2.0
+
 
 def normalize_text(value: Any) -> str:
     """
@@ -79,10 +83,48 @@ def truncate_text(
     return truncated.strip(), True
 
 
+def is_retryable_error(exc: Exception) -> bool:
+    """
+    Return True when an Azure/OpenAI error is likely transient.
+
+    Authentication and permission errors are not retried because retrying
+    them with the same credentials will not fix the request.
+    """
+
+    status_code = getattr(exc, "status_code", None)
+
+    if status_code in {408, 409, 429, 500, 502, 503, 504}:
+        return True
+
+    if status_code in {400, 401, 403, 404}:
+        return False
+
+    error_message = str(exc).lower()
+
+    retryable_fragments = [
+        "rate limit",
+        "timeout",
+        "timed out",
+        "temporarily unavailable",
+        "connection reset",
+        "connection aborted",
+        "service unavailable",
+        "internal server error",
+        "bad gateway",
+        "gateway timeout",
+    ]
+
+    return any(
+        fragment in error_message
+        for fragment in retryable_fragments
+    )
+
+
 def refine_text(
     client: Any,
     deployment: str,
     text: Any,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> Tuple[str, Optional[str]]:
     """
     Refine a document using Azure OpenAI.
@@ -96,23 +138,56 @@ def refine_text(
     if not clean_text:
         return "", None
 
-    response = client.chat.completions.create(
-        model=deployment,
-        messages=[
-            {
-                "role": "system",
-                "content": build_refinement_prompt(
-                    language_name=LANGUAGE_NAME,
-                    language_code=LANGUAGE_CODE,
-                ),
-            },
-            {
-                "role": "user",
-                "content": clean_text,
-            },
-        ],
-        max_completion_tokens=MAX_COMPLETION_TOKENS,
-    )
+    last_error: Optional[Exception] = None
+    response = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.chat.completions.create(
+                model=deployment,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": build_refinement_prompt(
+                            language_name=LANGUAGE_NAME,
+                            language_code=LANGUAGE_CODE,
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": clean_text,
+                    },
+                ],
+                max_completion_tokens=MAX_COMPLETION_TOKENS,
+            )
+            break
+
+        except Exception as exc:
+            last_error = exc
+
+            if (
+                attempt >= max_retries
+                or not is_retryable_error(exc)
+            ):
+                raise
+
+            sleep_seconds = INITIAL_RETRY_DELAY_SECONDS * (
+                RETRY_BACKOFF_FACTOR ** attempt
+            )
+
+            print(
+                "Warning: transient Azure error. "
+                f"Retrying in {sleep_seconds:.1f}s "
+                f"({attempt + 1}/{max_retries}). Error: {exc}"
+            )
+
+            time.sleep(sleep_seconds)
+
+    if response is None:
+        if last_error is not None:
+            raise last_error
+
+        return "", None
 
     if not response.choices:
         return "", None
