@@ -115,6 +115,37 @@ def get_record_id(record: Dict[str, Any]) -> Any:
     return record_id
 
 
+def get_record_url(record: Dict[str, Any]) -> str:
+    """
+    Extract the source URL from a dataset record.
+
+    Some datasets store the URL at the top level, while others keep it
+    inside metadata. Preserving the URL helps with deduplication,
+    auditability, and later joins with the original corpus.
+    """
+
+    url = record.get("url")
+
+    if isinstance(url, str) and url.strip():
+        return url.strip()
+
+    metadata = record.get("metadata")
+
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except json.JSONDecodeError:
+            return ""
+
+    if isinstance(metadata, dict):
+        metadata_url = metadata.get("url")
+
+        if isinstance(metadata_url, str) and metadata_url.strip():
+            return metadata_url.strip()
+
+    return ""
+
+
 def build_output_record(
     record: Dict[str, Any],
     input_text: str,
@@ -135,7 +166,7 @@ def build_output_record(
         "source_index": record.get("_index"),
         "language": LANGUAGE_CODE,
         "title": record.get("title"),
-        "url": record.get("url"),
+        "url": get_record_url(record),
         "text_original": original_text,
         "text_input": input_text,
         "text_refined": refined_text,
