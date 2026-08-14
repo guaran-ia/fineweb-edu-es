@@ -1,15 +1,18 @@
 import csv
 import json
 import os
+import random
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from datasets import load_dataset
 
 
 OUTPUT_PATH = "outputs/evaluation_sample_original_translated.csv"
 SAMPLE_SIZE = 50
+RESERVOIR_MULTIPLIER = 4
 MAX_HELSINKI_RECORDS = 20000
+RANDOM_SEED = 42
 
 
 def parse_metadata(metadata: Any) -> Dict[str, Any]:
@@ -28,9 +31,24 @@ def parse_metadata(metadata: Any) -> Dict[str, Any]:
     return {}
 
 
+def normalize_text(value: Any) -> str:
+    if value is None:
+        return ""
+
+    if isinstance(value, str):
+        return value
+
+    return str(value)
+
+
 def get_url(row: Dict[str, Any]) -> str:
+    url = normalize_text(row.get("url")).strip()
+
+    if url:
+        return url
+
     metadata = parse_metadata(row.get("metadata"))
-    return str(metadata.get("url", "") or "")
+    return normalize_text(metadata.get("url")).strip()
 
 
 def load_translated_dataset(name: str, config: Optional[str]):
@@ -40,71 +58,117 @@ def load_translated_dataset(name: str, config: Optional[str]):
     return load_dataset(name, split="train", streaming=True)
 
 
-def collect_translated_records() -> Dict[str, Dict[str, Dict[str, Any]]]:
-    translated_by_dataset = {
-        "tokenhaven": {},
-        "helsinki": {},
+def build_translated_candidate(
+    dataset_name: str,
+    index: int,
+    row: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    url = get_url(row)
+    text = normalize_text(row.get("text")).strip()
+
+    if not url or not text:
+        return None
+
+    return {
+        "dataset": dataset_name,
+        "source_index": index,
+        "id": row.get("id", ""),
+        "url": url,
+        "title": row.get("title", ""),
+        "texto_traducido": text,
     }
 
-    print("Loading TokenHaven translated records...", flush=True)
 
-    tokenhaven = load_translated_dataset(
-        "TokenHaven/FineWeb-Edu-Spanish",
-        None,
-    )
+def reservoir_add(
+    reservoir: List[Dict[str, Any]],
+    candidate: Dict[str, Any],
+    seen_count: int,
+    reservoir_size: int,
+) -> None:
+    if len(reservoir) < reservoir_size:
+        reservoir.append(candidate)
+        return
 
-    for index, row in enumerate(tokenhaven):
-        url = get_url(row)
-        text = str(row.get("text", "") or "").strip()
+    replacement_index = random.randint(0, seen_count - 1)
 
-        if url and text:
-            translated_by_dataset["tokenhaven"][url] = {
-                "dataset": "tokenhaven",
-                "source_index": index,
-                "id": row.get("id", ""),
-                "url": url,
-                "title": row.get("title", ""),
-                "texto_traducido": text,
-            }
+    if replacement_index < reservoir_size:
+        reservoir[replacement_index] = candidate
 
-    print(
-        f"TokenHaven URLs loaded: {len(translated_by_dataset['tokenhaven'])}",
-        flush=True,
-    )
 
-    print("Loading Helsinki translated records...", flush=True)
+def sample_translated_records(
+    dataset_name: str,
+    hf_name: str,
+    config: Optional[str],
+    max_records: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    reservoir_size = SAMPLE_SIZE * RESERVOIR_MULTIPLIER
+    reservoir: List[Dict[str, Any]] = []
+    valid_seen_count = 0
 
-    helsinki = load_translated_dataset(
-        "Helsinki-NLP/fineweb-edu-translated",
-        "spa",
-    )
+    print(f"Sampling {dataset_name} translated records...", flush=True)
 
-    for index, row in enumerate(helsinki):
-        if index >= MAX_HELSINKI_RECORDS:
+    dataset = load_translated_dataset(hf_name, config)
+
+    for index, row in enumerate(dataset):
+        if max_records is not None and index >= max_records:
             break
 
-        url = get_url(row)
-        text = str(row.get("text", "") or "").strip()
+        candidate = build_translated_candidate(
+            dataset_name=dataset_name,
+            index=index,
+            row=row,
+        )
 
-        if url and text:
-            translated_by_dataset["helsinki"][url] = {
-                "dataset": "helsinki",
-                "source_index": index,
-                "id": row.get("id", ""),
-                "url": url,
-                "title": row.get("title", ""),
-                "texto_traducido": text,
-            }
+        if candidate is None:
+            continue
+
+        valid_seen_count += 1
+
+        reservoir_add(
+            reservoir=reservoir,
+            candidate=candidate,
+            seen_count=valid_seen_count,
+            reservoir_size=reservoir_size,
+        )
 
     print(
-        f"Helsinki URLs loaded: {len(translated_by_dataset['helsinki'])}",
+        f"{dataset_name} valid records seen: {valid_seen_count}. "
+        f"Candidates kept in memory: {len(reservoir)}",
         flush=True,
     )
+
+    return reservoir
+
+
+def collect_translated_candidates() -> Dict[str, Dict[str, Dict[str, Any]]]:
+    tokenhaven_candidates = sample_translated_records(
+        dataset_name="tokenhaven",
+        hf_name="TokenHaven/FineWeb-Edu-Spanish",
+        config=None,
+    )
+
+    helsinki_candidates = sample_translated_records(
+        dataset_name="helsinki",
+        hf_name="Helsinki-NLP/fineweb-edu-translated",
+        config="spa",
+        max_records=MAX_HELSINKI_RECORDS,
+    )
+
+    translated_by_dataset = {
+        "tokenhaven": {
+            candidate["url"]: candidate
+            for candidate in tokenhaven_candidates
+        },
+        "helsinki": {
+            candidate["url"]: candidate
+            for candidate in helsinki_candidates
+        },
+    }
 
     return translated_by_dataset
 
 
-def write_rows(rows):
+def write_rows(rows: List[Dict[str, Any]]) -> None:
     os.makedirs("outputs", exist_ok=True)
 
     fieldnames = [
@@ -129,14 +193,16 @@ def write_rows(rows):
 
 
 def main() -> None:
-    translated_by_dataset = collect_translated_records()
+    random.seed(RANDOM_SEED)
+
+    translated_by_dataset = collect_translated_candidates()
 
     found_counts = {
         "tokenhaven": 0,
         "helsinki": 0,
     }
 
-    rows = []
+    rows: List[Dict[str, Any]] = []
 
     print("Scanning FineWeb-Edu original dataset...", flush=True)
 
@@ -147,7 +213,7 @@ def main() -> None:
     )
 
     for original_index, original in enumerate(original_dataset):
-        original_url = original.get("url")
+        original_url = normalize_text(original.get("url")).strip()
 
         if not original_url:
             continue
@@ -156,7 +222,10 @@ def main() -> None:
             if found_counts[dataset_name] >= SAMPLE_SIZE:
                 continue
 
-            translated = translated_by_dataset[dataset_name].get(original_url)
+            translated = translated_by_dataset[dataset_name].pop(
+                original_url,
+                None,
+            )
 
             if translated is None:
                 continue
@@ -168,7 +237,7 @@ def main() -> None:
                     "id": translated["id"],
                     "url": translated["url"],
                     "title": translated["title"],
-                    "texto_original": original.get("text", ""),
+                    "texto_original": normalize_text(original.get("text")),
                     "texto_traducido": translated["texto_traducido"],
                     "fluidez": "",
                     "precision": "",
@@ -181,7 +250,8 @@ def main() -> None:
             found_counts[dataset_name] += 1
 
             print(
-                f"Found {dataset_name}: {found_counts[dataset_name]}/{SAMPLE_SIZE}",
+                f"Found {dataset_name}: "
+                f"{found_counts[dataset_name]}/{SAMPLE_SIZE}",
                 flush=True,
             )
 
@@ -208,7 +278,6 @@ def main() -> None:
 
     sys.stdout.flush()
     sys.stderr.flush()
-
     os._exit(0)
 
 
