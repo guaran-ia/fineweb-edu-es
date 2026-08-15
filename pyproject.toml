@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fineweb-edu-es"
+version = "0.1.0"
+description = "Azure OpenAI refinement pipeline for Spanish FineWeb-Edu datasets."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dependencies = [
+    "datasets==5.0.0",
+    "openai==2.44.0",
+    "python-dotenv==1.2.2",
+    "tqdm==4.68.3",
+    "pyarrow==24.0.0"
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
