@@ -14,7 +14,8 @@ dependencies = [
     "openai==2.44.0",
     "python-dotenv==1.2.2",
     "tqdm==4.68.3",
-    "pyarrow==24.0.0"
+    "pyarrow==24.0.0",
+    "pytest==9.1.1",
 ]
 
 [tool.setuptools.packages.find]
