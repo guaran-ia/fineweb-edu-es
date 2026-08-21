@@ -1,63 +1,63 @@
-# Pipeline de refinamiento de FineWeb-Edu en español
+# FineWeb-Edu Spanish Refinement Pipeline
 
-## 1. Objetivo
+## 1. Objective
 
-Este proyecto refina documentos en español de **FineWeb-Edu** utilizando
-un modelo desplegado en Azure OpenAI.
+This project refines Spanish documents from **FineWeb-Edu** using a
+model deployed on Azure OpenAI.
 
-El objetivo no es traducir nuevamente los documentos, sino mejorar su
-calidad textual:
+The objective is not to translate the documents again, but to improve
+their textual quality:
 
--   corregir gramática, ortografía y puntuación;
--   mejorar claridad, cohesión y fluidez;
--   reorganizar frases cuando sea necesario;
--   conservar la información original;
--   evitar acortar el contenido;
--   evitar agregar información que no esté respaldada por el documento;
--   conservar el formato básico del texto.
+-   correct grammar, spelling, and punctuation;
+-   improve clarity, cohesion, and fluency;
+-   reorganize sentences when necessary;
+-   preserve the original information;
+-   avoid shortening the content;
+-   avoid adding information that is not supported by the document;
+-   preserve the basic text formatting.
 
-Actualmente se soportan dos corpus:
+Two corpora are currently supported:
 
 -   `TokenHaven/FineWeb-Edu-Spanish`
 -   `Helsinki-NLP/fineweb-edu-translated`, subset `spa`
 
 ------------------------------------------------------------------------
 
-## 2. Flujo general
+## 2. General Flow
 
-El pipeline trabaja documento por documento.
+The pipeline processes documents one by one.
 
-Cada documento recibe un `source_index`, que representa su posición
-dentro del corpus leído por Hugging Face. Este índice se utiliza para
-identificar el documento, controlar el progreso y evitar procesarlo
-nuevamente cuando ya terminó correctamente.
+Each document receives a `source_index`, which represents its position
+within the corpus read from Hugging Face. This index is used to identify
+the document, track progress, and avoid processing it again once it has
+completed successfully.
 
-El flujo general es:
+The general flow is:
 
-1.  Seleccionar el corpus.
-2.  Leer los documentos mediante Hugging Face `datasets`.
-3.  Asignar `source_dataset` y `source_index`.
-4.  Consultar el estado del documento.
-5.  Saltar documentos ya procesados correctamente.
-6.  Obtener el texto original.
-7.  Contar sus tokens.
-8.  Dividirlo en chunks si supera el máximo permitido.
-9.  Refinar cada chunk con Azure OpenAI.
-10. Validar la respuesta.
-11. Reintentar cuando corresponda.
-12. Unir los chunks refinados.
-13. Construir el registro final.
-14. Guardarlo en el shard correspondiente.
-15. Actualizar el estado del documento.
-16. Continuar con el siguiente documento.
+1.  Select the corpus.
+2.  Read documents using Hugging Face `datasets`.
+3.  Assign `source_dataset` and `source_index`.
+4.  Check the document status.
+5.  Skip documents that have already been processed successfully.
+6.  Obtain the original text.
+7.  Count its tokens.
+8.  Split it into chunks if it exceeds the maximum allowed size.
+9.  Refine each chunk with Azure OpenAI.
+10. Validate the response.
+11. Retry when necessary.
+12. Join the refined chunks.
+13. Build the final record.
+14. Save it to the corresponding shard.
+15. Update the document status.
+16. Continue with the next document.
 
 ------------------------------------------------------------------------
 
-## 3. Lectura de los corpus
+## 3. Reading the Corpora
 
-Los datasets se cargan utilizando `datasets.load_dataset()`.
+The datasets are loaded using `datasets.load_dataset()`.
 
-Ejemplo:
+Example:
 
 ``` bash
 PYTHONPATH=src python -m fineweb_edu_es.refine \
@@ -65,35 +65,34 @@ PYTHONPATH=src python -m fineweb_edu_es.refine \
   --limit 100
 ```
 
-`--dataset` indica qué corpus procesar.
+`--dataset` specifies which corpus to process.
 
-Valores soportados:
+Supported values:
 
 ``` text
 tokenhaven
 helsinki
 ```
 
-`--limit` indica cuántos documentos se intentarán procesar en esa
-ejecución.
+`--limit` specifies how many documents the execution will attempt to
+process.
 
-Por ejemplo:
+For example:
 
 ``` bash
 --limit 100
 ```
 
-significa que la ejecución trabajará con hasta 100 documentos
-pendientes.
+means that the execution will work with up to 100 pending documents.
 
-El límite no representa el número máximo total que puede tener el
-corpus.
+The limit does not represent the maximum total number of documents in
+the corpus.
 
 ------------------------------------------------------------------------
 
 ## 4. `source_index`
 
-Cada documento recibe un índice:
+Each document receives an index:
 
 ``` json
 {
@@ -101,46 +100,45 @@ Cada documento recibe un índice:
 }
 ```
 
-Luego:
+Then:
 
 ``` text
-Documento 1 -> source_index = 0
-Documento 2 -> source_index = 1
-Documento 3 -> source_index = 2
+Document 1 -> source_index = 0
+Document 2 -> source_index = 1
+Document 3 -> source_index = 2
 ...
 ```
 
-Este valor permite relacionar el resultado refinado con la posición del
-documento en el corpus de origen.
+This value makes it possible to relate the refined result to the
+position of the document in the source corpus.
 
-También es fundamental para el sistema de reanudación.
+It is also essential for the resume mechanism.
 
 ------------------------------------------------------------------------
 
-## 5. Control de estado
+## 5. State Tracking
 
-El pipeline utiliza:
+The pipeline uses:
 
 ``` text
 state.sqlite3
 ```
 
-para registrar el estado de procesamiento.
+to record processing state.
 
-La base permite saber qué documentos:
+The database makes it possible to determine which documents:
 
--   ya terminaron correctamente;
--   tuvieron errores;
--   quedaron pendientes.
+-   have already completed successfully;
+-   encountered errors;
+-   remain pending.
 
-Gracias a esto, una ejecución posterior puede continuar sin volver a
-enviar innecesariamente al modelo los documentos que ya fueron
-procesados correctamente.
+Thanks to this, a later execution can continue without unnecessarily
+sending successfully processed documents to the model again.
 
-Ejemplo:
+Example:
 
 ``` text
-Primera ejecución:
+First execution:
 0 -> refined
 1 -> refined
 2 -> refined
@@ -150,120 +148,118 @@ Primera ejecución:
 9 -> refined
 ```
 
-En una ejecución posterior, los documentos terminados correctamente
-pueden saltarse y el pipeline puede volver a trabajar sobre los que
-correspondan según la lógica de estado.
+In a later execution, successfully completed documents can be skipped
+and the pipeline can process the documents that still require work
+according to the state-management logic.
 
 ------------------------------------------------------------------------
 
-## 6. Obtención del texto
+## 6. Obtaining the Text
 
-El texto que se refina proviene del campo principal del registro:
+The text to be refined comes from the main field of the record:
 
 ``` python
 record.get("text")
 ```
 
-En el archivo final se conserva como:
+In the final file, it is preserved as:
 
 ``` json
 "text_original": "..."
 ```
 
-La respuesta producida por el modelo se guarda como:
+The response produced by the model is stored as:
 
 ``` json
 "text_refined": "..."
 ```
 
-No se guarda una segunda copia denominada `text_input`, porque
-actualmente el texto de entrada corresponde al texto original y esa
-copia sería redundante.
+A second copy named `text_input` is not stored because the input text
+currently corresponds to the original text and that copy would be
+redundant.
 
 ------------------------------------------------------------------------
 
-## 7. Conteo de tokens
+## 7. Token Counting
 
-Antes de enviar un documento al modelo se calcula su cantidad de tokens.
+Before sending a document to the model, its token count is calculated.
 
-La configuración actual utiliza:
+The current configuration uses:
 
 ``` python
 DEFAULT_MAX_INPUT_TOKENS = 45_000
 ```
 
-Esto significa que un chunk puede contener como máximo aproximadamente
-45.000 tokens.
+This means that a chunk can contain at most approximately 45,000 tokens.
 
-Si un documento tiene menos de ese límite:
+If a document is below this limit:
 
 ``` text
-Documento: 2.000 tokens
+Document: 2,000 tokens
         |
         v
 1 chunk
 ```
 
-Si supera el límite:
+If it exceeds the limit:
 
 ``` text
-Documento: 100.000 tokens
+Document: 100,000 tokens
         |
         v
-Chunk 0 <= 45.000
-Chunk 1 <= 45.000
-Chunk 2 = resto
+Chunk 0 <= 45,000
+Chunk 1 <= 45,000
+Chunk 2 = remainder
 ```
 
 ------------------------------------------------------------------------
 
-## 8. División en chunks
+## 8. Splitting into Chunks
 
-Los documentos largos no se truncan.
+Long documents are not truncated. Instead of removing content, they are
+split into multiple chunks.
 
-En lugar de eliminar contenido, se dividen en varios chunks.
+The algorithm attempts to find a natural cut near the limit,
+prioritizing:
 
-El algoritmo intenta encontrar un corte natural cerca del límite,
-priorizando:
+1.  paragraph boundaries;
+2.  line breaks;
+3.  sentence endings with `.`;
+4.  question endings with `?`;
+5.  exclamation endings with `!`.
 
-1.  separación entre párrafos;
-2.  salto de línea;
-3.  final de oración con `.`;
-4.  final de pregunta con `?`;
-5.  final de exclamación con `!`.
+This reduces the possibility of cutting a sentence or word at an
+inappropriate point.
 
-Esto reduce la posibilidad de cortar una oración o una palabra en un
-lugar incorrecto.
-
-Cada chunk se procesa independientemente y posteriormente las respuestas
-se vuelven a unir.
-
-------------------------------------------------------------------------
-
-## 9. Refinamiento con Azure OpenAI
-
-Cada chunk se envía al modelo configurado en Azure OpenAI.
-
-El prompt solicita, entre otras cosas:
-
--   mantener el español;
--   mejorar gramática y redacción;
--   mejorar cohesión y fluidez;
--   conservar la información;
--   no inventar datos;
--   mantener citas y formato básico;
--   no devolver explicaciones adicionales.
-
-La salida del modelo debe contener únicamente el texto refinado.
+Each chunk is processed independently, and the resulting responses are
+later joined again.
 
 ------------------------------------------------------------------------
 
-## 10. Presupuesto de salida
+## 9. Refinement with Azure OpenAI
 
-El presupuesto máximo de generación se calcula dinámicamente según el
-tamaño del chunk.
+Each chunk is sent to the model configured in Azure OpenAI.
 
-Las constantes principales son:
+Among other things, the prompt requests the model to:
+
+-   keep the text in Spanish;
+-   improve grammar and writing quality;
+-   improve cohesion and fluency;
+-   preserve the information;
+-   avoid inventing facts;
+-   preserve citations and basic formatting;
+-   avoid returning additional explanations.
+
+The model output must contain only the refined text.
+
+------------------------------------------------------------------------
+
+## 10. Output Budget
+
+The maximum generation budget is calculated dynamically according to the
+chunk size.
+
+The main constants are:
 
 ``` python
 TARGET_MAX_LENGTH_RATIO = 1.4
@@ -273,68 +269,64 @@ MIN_COMPLETION_TOKENS = 512
 MAX_COMPLETION_TOKENS = 64_000
 ```
 
-`TARGET_MAX_LENGTH_RATIO = 1.4` establece un objetivo máximo equivalente
-al 140 % de la longitud del texto de entrada.
+`TARGET_MAX_LENGTH_RATIO = 1.4` establishes a maximum target equivalent
+to 140% of the input text length.
 
-El margen de 256 tokens evita colocar el límite de generación
-exactamente en el tamaño esperado.
+The 256-token margin prevents the generation limit from being set
+exactly at the expected size.
 
-`MIN_COMPLETION_TOKENS` y `MAX_COMPLETION_TOKENS` establecen los límites
-inferior y superior del presupuesto solicitado al modelo.
+`MIN_COMPLETION_TOKENS` and `MAX_COMPLETION_TOKENS` establish the lower
+and upper limits of the generation budget requested from the model.
 
 ------------------------------------------------------------------------
 
-## 11. Validación de longitud
+## 11. Length Validation
 
-Después de recibir una respuesta se compara su longitud con la entrada.
-
-Se calcula:
+After receiving a response, its length is compared with the input.
 
 ``` text
-length_ratio = longitud_refinada / longitud_entrada
+length_ratio = refined_length / input_length
 ```
 
-Ejemplo:
+Example:
 
 ``` text
-Entrada:  10.000 caracteres
-Salida:   10.300 caracteres
+Input:   10,000 characters
+Output:  10,300 characters
 
 length_ratio = 1.03
 ```
 
-Actualmente se busca que la salida no sea menor que la entrada y que
-tampoco supere aproximadamente el 140 %.
+The current requirement is for the output not to be shorter than the
+input and not to exceed approximately 140% of its length.
 
-Si la respuesta no cumple la validación de longitud, puede realizarse un
-reintento específico.
+If the response does not satisfy the length validation, one specific
+retry may be performed:
 
 ``` python
 LENGTH_RETRY_ATTEMPTS = 1
 ```
 
-Esto significa:
-
 ``` text
-Llamada inicial
+Initial request
       |
       v
-Longitud inválida
+Invalid length
       |
       v
-1 reintento
+1 retry
 ```
 
-Este retry es diferente de los reintentos provocados por errores
-técnicos.
+The retry uses the **same original refinement prompt and the same input
+chunk**. No additional retry-specific prompt is added.
+
+This retry is different from retries caused by technical errors.
 
 ------------------------------------------------------------------------
 
-## 12. Reintentos por errores técnicos
+## 12. Retries for Technical Errors
 
-Los errores temporales de API utilizan otra política.
-
-Configuración:
+Temporary API errors use a separate retry policy.
 
 ``` python
 DEFAULT_MAX_RETRIES = 3
@@ -342,44 +334,42 @@ INITIAL_RETRY_DELAY_SECONDS = 2.0
 RETRY_BACKOFF_FACTOR = 2.0
 ```
 
-Ejemplo:
+Example:
 
 ``` text
-Llamada inicial
+Initial request
       |
-    falla
+    fails
       |
-esperar 2 s
+wait 2 s
       |
 Retry 1
       |
-    falla
+    fails
       |
-esperar 4 s
+wait 4 s
       |
 Retry 2
       |
-    falla
+    fails
       |
-esperar 8 s
+wait 8 s
       |
 Retry 3
 ```
 
-Este mecanismo puede utilizarse ante errores temporales como límites de
-solicitudes, problemas del servicio o timeouts, según la clasificación
-implementada en el pipeline.
+This mechanism can be used for temporary errors such as request limits,
+service problems, or timeouts, according to the classification
+implemented in the pipeline.
 
 ------------------------------------------------------------------------
 
-## 13. Procesamiento de múltiples chunks
+## 13. Processing Multiple Chunks
 
-Supongamos que el documento con `source_index = 4` tiene 90.000 tokens.
-
-Podría quedar:
+Suppose the document with `source_index = 4` contains 90,000 tokens.
 
 ``` text
-Documento 4
+Document 4
    |
    +-- Chunk 0
    |
@@ -388,9 +378,9 @@ Documento 4
    +-- Chunk 2
 ```
 
-Cada chunk se refina y valida por separado.
+Each chunk is refined and validated separately.
 
-Si todos terminan correctamente:
+If all chunks complete successfully:
 
 ``` text
 Chunk 0 -> refined
@@ -398,24 +388,23 @@ Chunk 1 -> refined
 Chunk 2 -> refined
               |
               v
-     unir resultados
+       join results
               |
               v
-Documento 4 -> refined
+Document 4 -> refined
 ```
 
-La información de los chunks se conserva porque permite auditar qué
-ocurrió con documentos largos.
+Chunk information is preserved because it makes it possible to audit
+what happened with long documents.
 
 ------------------------------------------------------------------------
 
-## 14. Registro final
+## 14. Final Record
 
-Después de la limpieza de campos redundantes, el registro conserva
-información del documento original, del refinamiento y del
-procesamiento.
+After removing redundant fields, the record preserves information about
+the original document, the refinement, and the processing operation.
 
-Ejemplo simplificado:
+Simplified example:
 
 ``` json
 {
@@ -462,9 +451,9 @@ Ejemplo simplificado:
 }
 ```
 
-### Campos redundantes eliminados
+### Removed Redundant Fields
 
-Ya no se guardan a nivel de documento:
+The following fields are no longer stored at document level:
 
 ``` text
 text_input
@@ -473,42 +462,39 @@ input_tokens
 was_chunked
 ```
 
-También se evita duplicar la URL.
-
-La URL normalizada queda:
+The URL is also prevented from being duplicated. The normalized URL
+remains at the top level:
 
 ``` json
 "url": "https://..."
 ```
 
-y se elimina `url` de la copia de `metadata`.
+and `url` is removed from the copy of `metadata`.
 
-Importante: `metadata.orig_text` de TokenHaven no se elimina porque no
-representa el mismo contenido que `text_original`.
-
-En TokenHaven:
+Important: `metadata.orig_text` from TokenHaven is not removed because
+it does not represent the same content as `text_original`.
 
 ``` text
 metadata.orig_text
-    -> texto fuente original, por ejemplo en inglés
+    -> original source text, for example in English
 
 text_original
-    -> versión española del corpus que recibe nuestro pipeline
+    -> Spanish version from the corpus received by our pipeline
 
 text_refined
-    -> versión española refinada por nuestro modelo
+    -> Spanish version refined by our model
 ```
 
 ------------------------------------------------------------------------
 
 ## 15. Shards
 
-Los resultados no tienen que almacenarse en un único JSONL gigantesco.
+The results do not need to be stored in a single enormous JSONL file.
 
-Se utilizan shards, es decir, archivos que contienen grupos de
-resultados.
+Shards are used instead. A shard is a file containing a group of
+results.
 
-Ejemplo con:
+Example:
 
 ``` python
 DEFAULT_SHARD_SIZE = 10_000
@@ -521,28 +507,26 @@ part-000002.jsonl
 ...
 ```
 
-Conceptualmente:
+Conceptually:
 
 ``` text
-part-000000.jsonl -> primeros 10.000 índices
-part-000001.jsonl -> siguientes 10.000
-part-000002.jsonl -> siguientes 10.000
+part-000000.jsonl -> first 10,000 indices
+part-000001.jsonl -> next 10,000
+part-000002.jsonl -> next 10,000
 ```
 
-Esto facilita trabajar con corpus de millones de documentos y evita
-depender de un único archivo enorme.
+This makes it easier to work with corpora containing millions of
+documents and avoids depending on one extremely large file.
 
-Para pruebas puede configurarse un tamaño pequeño, por ejemplo 10, para
-verificar rápidamente la rotación de shards.
+For testing, a small shard size such as 10 can be configured to quickly
+verify shard rotation.
 
 ------------------------------------------------------------------------
 
-## 16. Qué ocurre si falla un documento
+## 16. What Happens if a Document Fails
 
-Una falla en un documento no debería implicar perder todo el
-procesamiento anterior.
-
-Ejemplo:
+A failure in one document should not cause all previous processing to be
+lost.
 
 ``` text
 0    -> refined
@@ -554,44 +538,42 @@ Ejemplo:
 ...
 ```
 
-El estado del documento fallido queda registrado y el pipeline puede
-continuar con los siguientes documentos según la lógica implementada.
+The failed document's state is recorded, and the pipeline can continue
+with subsequent documents according to the implemented logic.
 
-Los documentos correctamente procesados permanecen guardados.
+Successfully processed documents remain saved.
 
 ------------------------------------------------------------------------
 
-## 17. Ejecuciones posteriores
+## 17. Subsequent Executions
 
-Supongamos:
+Suppose the pipeline is first run with:
 
 ``` bash
 --limit 10
 ```
 
-y los primeros 10 documentos terminan correctamente.
+and the first 10 documents complete successfully.
 
-En una ejecución posterior:
+In a later execution:
 
 ``` bash
 --limit 20
 ```
 
-el sistema consulta el estado y evita volver a procesar los documentos
-ya completados, continuando con documentos pendientes hasta alcanzar el
-trabajo solicitado por la ejecución.
+the system checks the stored state and avoids processing already
+completed documents again, continuing with pending documents until the
+requested amount of work for the execution is reached.
 
-El objetivo es que `--limit` controle cuánto trabajo realizar y no
-obligue a comenzar siempre desde el índice cero.
+The purpose of `--limit` is to control how much work is performed,
+rather than forcing every execution to begin from index zero.
 
 ------------------------------------------------------------------------
 
 ## 18. `--overwrite`
 
-`--overwrite` debe utilizarse cuando se quiere comenzar nuevamente la
-salida del dataset.
-
-Ejemplo:
+`--overwrite` should be used when the dataset output needs to be started
+again.
 
 ``` bash
 PYTHONPATH=src python -m fineweb_edu_es.refine \
@@ -600,17 +582,17 @@ PYTHONPATH=src python -m fineweb_edu_es.refine \
   --overwrite
 ```
 
-Debe utilizarse con cuidado porque representa una nueva ejecución sobre
-la salida existente, según la lógica implementada para reinicialización.
+It should be used carefully because it represents a new execution over
+the existing output according to the pipeline's reset logic.
 
-Para una ejecución normal que debe continuar el trabajo existente, no se
-debe usar `--overwrite`.
+For a normal execution that should continue existing work, `--overwrite`
+should not be used.
 
 ------------------------------------------------------------------------
 
-## 19. Prueba recomendada
+## 19. Recommended Test
 
-Antes de procesar grandes cantidades de documentos:
+Before processing large numbers of documents:
 
 ``` bash
 PYTHONPATH=src python -m fineweb_edu_es.refine \
@@ -618,18 +600,18 @@ PYTHONPATH=src python -m fineweb_edu_es.refine \
   --limit 10
 ```
 
-Verificar:
+Verify:
 
--   que se creen los archivos esperados;
--   que `source_index` sea correcto;
--   que `text_original` esté completo;
--   que `text_refined` realmente sea diferente cuando corresponda;
--   que `status` sea `refined`;
--   que `error` sea `null`;
--   que los conteos sean razonables;
--   que los chunks se registren correctamente.
+-   that the expected files are created;
+-   that `source_index` is correct;
+-   that `text_original` is complete;
+-   that `text_refined` is actually different when appropriate;
+-   that `status` is `refined`;
+-   that `error` is `null`;
+-   that the counts are reasonable;
+-   that chunks are recorded correctly.
 
-Luego aumentar progresivamente:
+Then progressively increase the amount:
 
 ``` text
 10
@@ -638,114 +620,115 @@ Luego aumentar progresivamente:
 ...
 ```
 
-antes de comenzar una ejecución masiva.
+before starting a large-scale execution.
 
 ------------------------------------------------------------------------
 
-# Flujo completo
+# Complete Flow
 
 ``` text
-                         INICIO
+                         START
                            |
                            v
-                  Seleccionar dataset
+                    Select dataset
                   TokenHaven / Helsinki
                            |
                            v
                   Hugging Face datasets
                            |
                            v
-                  Leer siguiente registro
+                    Read next record
                            |
                            v
-             Asignar source_dataset/index
+             Assign source_dataset/index
                            |
                            v
-                 Consultar state.sqlite3
+                  Check state.sqlite3
                            |
                 +----------+----------+
                 |                     |
-          Ya procesado             Pendiente
+        Already processed           Pending
                 |                     |
                 v                     v
-             Saltar            Obtener texto
+              Skip               Obtain text
                                       |
                                       v
-                               Contar tokens
+                                 Count tokens
                                       |
                          +------------+------------+
                          |                         |
-                    <= 45.000                 > 45.000
+                    <= 45,000                 > 45,000
                          |                         |
                          v                         v
-                      1 chunk              Dividir en chunks
+                      1 chunk              Split into chunks
                          |                         |
                          +------------+------------+
                                       |
                                       v
-                             Enviar chunk a Azure
+                            Send chunk to Azure
                                       |
                                       v
-                            Recibir texto refinado
+                          Receive refined text
                                       |
                                       v
-                           Validar longitud/salida
+                         Validate length/output
                                       |
                     +-----------------+-----------------+
                     |                                   |
-                  válida                              inválida
+                  valid                               invalid
                     |                                   |
-                    |                          Retry de longitud
+                    |                     Retry with the same prompt
+                    |                        and the same chunk
                     |                                   |
                     +-----------------+-----------------+
                                       |
                                       v
-                         ¿Error técnico de la API?
+                          Technical API error?
                                       |
                          +------------+------------+
                          |                         |
-                        No                        Sí
+                        No                        Yes
                          |                         |
-                         |                 Reintentos con
+                         |                 Retries with
                          |               exponential backoff
                          |                         |
                          +------------+------------+
                                       |
                                       v
-                         Procesar todos los chunks
+                          Process all chunks
                                       |
                                       v
-                           Unir textos refinados
+                           Join refined texts
                                       |
                                       v
-                          Construir registro final
+                           Build final record
                                       |
                                       v
-                     Guardar en part-XXXXXX.jsonl
+                     Save to part-XXXXXX.jsonl
                                       |
                                       v
-                         Actualizar state.sqlite3
+                         Update state.sqlite3
                                       |
                                       v
-                          ¿Quedan documentos?
+                         Documents remaining?
                              |              |
-                            Sí             No
+                            Yes             No
                              |              |
-                             +--> repetir   v
-                                         FIN
+                             +--> repeat     v
+                                           END
 ```
 
 ------------------------------------------------------------------------
 
-## Resumen
+## Summary
 
-El diseño busca cumplir cuatro objetivos principales:
+The design aims to meet four main objectives:
 
-1.  **No perder contenido:** los documentos largos se dividen en chunks
-    en lugar de truncarse.
-2.  **No repetir trabajo:** el estado permite identificar documentos ya
-    procesados.
-3.  **Tolerar fallos:** los errores de un documento o una llamada no
-    deberían destruir el progreso anterior.
-4.  **Escalar:** shards y procesamiento incremental permiten trabajar
-    progresivamente con corpus de millones de documentos.
+1.  **Do not lose content:** long documents are split into chunks
+    instead of being truncated.
+2.  **Do not repeat work:** state tracking identifies documents that
+    have already been processed.
+3.  **Tolerate failures:** an error in one document or request should
+    not destroy previous progress.
+4.  **Scale:** shards and incremental processing make it possible to
+    progressively process corpora containing millions of documents.
