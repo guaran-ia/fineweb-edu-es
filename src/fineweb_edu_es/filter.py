@@ -4,14 +4,12 @@ import os
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
-
-DEFAULT_MIN_LENGTH_RATIO = 0.98
+DEFAULT_MIN_LENGTH_RATIO = 1.0
 DEFAULT_MAX_LENGTH_RATIO = 1.4
 
 
 def read_jsonl(path: str):
     """Yield valid JSON objects from a JSONL file."""
-
     with open(path, "r", encoding="utf-8") as input_file:
         for line_number, line in enumerate(input_file, start=1):
             stripped_line = line.strip()
@@ -38,7 +36,6 @@ def write_jsonl_record(
     record: Dict[str, Any],
 ) -> None:
     """Write one dictionary as a JSONL record."""
-
     output_file.write(
         json.dumps(
             record,
@@ -54,7 +51,6 @@ def calculate_length_ratio(
     refined_text: str,
 ) -> Optional[float]:
     """Return refined/input character ratio."""
-
     input_length = len(input_text)
 
     if input_length == 0:
@@ -64,11 +60,7 @@ def calculate_length_ratio(
 
 
 def detect_model_explanation(text: str) -> bool:
-    """
-    Detect common responses where the model explains what it did
-    instead of returning only the refined text.
-    """
-
+    """Detect common model explanations instead of refined text."""
     normalized = text.strip().lower()
 
     suspicious_prefixes = (
@@ -96,15 +88,9 @@ def evaluate_record(
     """
     Evaluate whether a refined record should be accepted.
 
-    Returns:
-        accepted:
-            Whether the record passed all filters.
-        reasons:
-            Reasons for rejection.
-        length_ratio:
-            Ratio between refined and input text lengths.
+    The ratio is calculated against text_original because the new pipeline
+    processes the complete document and only splits it internally into chunks.
     """
-
     reasons: List[str] = []
 
     if record.get("_invalid_json"):
@@ -118,23 +104,23 @@ def evaluate_record(
 
     finish_reason = record.get("finish_reason")
 
-    if finish_reason == "length":
+    if finish_reason and "length" in str(finish_reason):
         reasons.append("incomplete_generation")
 
-    input_text = record.get("text_input", "") or ""
+    original_text = record.get("text_original", "") or ""
     refined_text = record.get("text_refined", "") or ""
 
-    input_text = input_text.strip()
+    original_text = original_text.strip()
     refined_text = refined_text.strip()
 
-    if not input_text:
+    if not original_text:
         reasons.append("empty_input")
 
     if not refined_text:
         reasons.append("empty_refined_text")
 
     length_ratio = calculate_length_ratio(
-        input_text=input_text,
+        input_text=original_text,
         refined_text=refined_text,
     )
 
@@ -145,7 +131,7 @@ def evaluate_record(
         if length_ratio > max_length_ratio:
             reasons.append("refined_text_too_long")
 
-    if reject_unchanged and input_text == refined_text:
+    if reject_unchanged and original_text == refined_text:
         reasons.append("unchanged_text")
 
     if refined_text.startswith("```") or refined_text.endswith("```"):
@@ -164,21 +150,14 @@ def build_filtered_record(
     length_ratio: Optional[float],
 ) -> Dict[str, Any]:
     """Add filtering information to the original refined record."""
-
     output_record = {
-        key: value
-        for key, value in record.items()
-        if not key.startswith("_")
+        key: value for key, value in record.items() if not key.startswith("_")
     }
 
-    output_record["filter_status"] = (
-        "accepted" if accepted else "rejected"
-    )
+    output_record["filter_status"] = "accepted" if accepted else "rejected"
     output_record["filter_reasons"] = reasons
     output_record["length_ratio"] = (
-        round(length_ratio, 4)
-        if length_ratio is not None
-        else None
+        round(length_ratio, 4) if length_ratio is not None else None
     )
 
     return output_record
@@ -197,12 +176,7 @@ def create_report(
     reject_unchanged: bool,
 ) -> Dict[str, Any]:
     """Build the final filtering report."""
-
-    acceptance_rate = (
-        accepted_records / total_records
-        if total_records
-        else 0.0
-    )
+    acceptance_rate = accepted_records / total_records if total_records else 0.0
 
     return {
         "input_file": input_path,
@@ -223,11 +197,8 @@ def create_report(
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
-
     parser = argparse.ArgumentParser(
-        description=(
-            "Filter refined FineWeb-Edu Spanish documents."
-        )
+        description="Filter refined FineWeb-Edu Spanish documents."
     )
 
     parser.add_argument(
@@ -258,28 +229,21 @@ def parse_args() -> argparse.Namespace:
         "--min-length-ratio",
         type=float,
         default=DEFAULT_MIN_LENGTH_RATIO,
-        help=(
-            "Minimum refined/input length ratio. "
-            "Default: 1.0."
-        ),
+        help="Minimum refined/original length ratio. Default: 1.0.",
     )
 
     parser.add_argument(
         "--max-length-ratio",
         type=float,
         default=DEFAULT_MAX_LENGTH_RATIO,
-        help=(
-            "Maximum refined/input length ratio. "
-            "Default: 1.4."
-        ),
+        help="Maximum refined/original length ratio. Default: 1.4.",
     )
 
     parser.add_argument(
         "--reject-unchanged",
         action="store_true",
         help=(
-            "Reject records whose refined text is identical "
-            "to the input text."
+            "Reject records whose refined text is identical " "to the original text."
         ),
     )
 
@@ -288,26 +252,18 @@ def parse_args() -> argparse.Namespace:
 
 def validate_args(args: argparse.Namespace) -> None:
     """Validate command-line arguments."""
-
     if not os.path.isfile(args.input):
-        raise FileNotFoundError(
-            f"Input file not found: {args.input}"
-        )
+        raise FileNotFoundError(f"Input file not found: {args.input}")
 
     if args.min_length_ratio < 0:
-        raise ValueError(
-            "--min-length-ratio cannot be negative."
-        )
+        raise ValueError("--min-length-ratio cannot be negative.")
 
     if args.max_length_ratio <= 0:
-        raise ValueError(
-            "--max-length-ratio must be greater than zero."
-        )
+        raise ValueError("--max-length-ratio must be greater than zero.")
 
     if args.min_length_ratio > args.max_length_ratio:
         raise ValueError(
-            "--min-length-ratio cannot be greater than "
-            "--max-length-ratio."
+            "--min-length-ratio cannot be greater than " "--max-length-ratio."
         )
 
 
@@ -315,12 +271,9 @@ def get_default_output_paths(
     input_path: str,
 ) -> Tuple[str, str, str]:
     """Build output paths based on the input filename."""
-
     input_directory = os.path.dirname(input_path) or "."
     input_filename = os.path.basename(input_path)
-    filename_without_extension = os.path.splitext(
-        input_filename
-    )[0]
+    filename_without_extension = os.path.splitext(input_filename)[0]
 
     accepted_output = os.path.join(
         input_directory,
@@ -342,7 +295,6 @@ def get_default_output_paths(
 
 def main() -> None:
     """Run the refined-document filtering process."""
-
     args = parse_args()
     validate_args(args)
 
@@ -352,20 +304,9 @@ def main() -> None:
         default_report_output,
     ) = get_default_output_paths(args.input)
 
-    accepted_output = (
-        args.accepted_output
-        or default_accepted_output
-    )
-
-    rejected_output = (
-        args.rejected_output
-        or default_rejected_output
-    )
-
-    report_output = (
-        args.report_output
-        or default_report_output
-    )
+    accepted_output = args.accepted_output or default_accepted_output
+    rejected_output = args.rejected_output or default_rejected_output
+    report_output = args.report_output or default_report_output
 
     for path in (
         accepted_output,
@@ -417,11 +358,9 @@ def main() -> None:
                     accepted_file,
                     output_record,
                 )
-
             else:
                 rejected_records += 1
                 rejection_reasons.update(reasons)
-
                 write_jsonl_record(
                     rejected_file,
                     output_record,
