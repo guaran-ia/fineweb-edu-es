@@ -30,7 +30,7 @@ def test_evaluate_record_accepts_valid_refined_record():
     record = {
         "status": "refined",
         "finish_reason": "stop",
-        "text_input": "Este es un texto de prueba.",
+        "text_original": "Este es un texto de prueba.",
         "text_refined": "Este es un texto de prueba mejorado.",
     }
 
@@ -69,7 +69,7 @@ def test_evaluate_record_rejects_non_refined_status():
     record = {
         "status": "error",
         "finish_reason": None,
-        "text_input": "Texto original.",
+        "text_original": "Texto original.",
         "text_refined": "",
     }
 
@@ -89,7 +89,7 @@ def test_evaluate_record_rejects_incomplete_generation():
     record = {
         "status": "refined",
         "finish_reason": "length",
-        "text_input": "Texto original bastante largo.",
+        "text_original": "Texto original bastante largo.",
         "text_refined": "Texto incompleto.",
     }
 
@@ -108,7 +108,7 @@ def test_evaluate_record_rejects_unchanged_text_when_enabled():
     record = {
         "status": "refined",
         "finish_reason": "stop",
-        "text_input": "Texto igual.",
+        "text_original": "Texto igual.",
         "text_refined": "Texto igual.",
     }
 
@@ -127,7 +127,7 @@ def test_evaluate_record_rejects_model_explanation():
     record = {
         "status": "refined",
         "finish_reason": "stop",
-        "text_input": "Texto original.",
+        "text_original": "Texto original.",
         "text_refined": "Texto refinado: Texto original mejorado.",
     }
 

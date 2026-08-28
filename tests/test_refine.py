@@ -2,46 +2,12 @@ import json
 
 from fineweb_edu_es.refine import (
     get_record_url,
-    load_processed_indexes,
-    truncate_text,
+    get_resume_start_index,
+    initialize_state_db,
+    load_shard_records,
+    mark_document_state,
+    split_text_into_chunks,
 )
-
-
-def test_truncate_text_returns_original_when_under_limit():
-    text = "Texto corto."
-
-    result, was_truncated = truncate_text(text, max_chars=100)
-
-    assert result == text
-    assert was_truncated is False
-
-
-def test_truncate_text_zero_disables_truncation():
-    text = "a" * 200
-
-    result, was_truncated = truncate_text(text, max_chars=0)
-
-    assert result == text
-    assert was_truncated is False
-
-
-def test_truncate_text_cuts_at_safe_sentence_boundary():
-    text = ("a" * 60) + ". " + ("b" * 100)
-
-    result, was_truncated = truncate_text(text, max_chars=80)
-
-    assert was_truncated is True
-    assert result.endswith(".")
-    assert len(result) <= 80
-
-
-def test_truncate_text_cuts_at_max_chars_without_safe_boundary():
-    text = "a" * 100
-
-    result, was_truncated = truncate_text(text, max_chars=20)
-
-    assert was_truncated is True
-    assert len(result) == 20
 
 
 def test_get_record_url_from_top_level():
@@ -81,25 +47,87 @@ def test_get_record_url_returns_empty_for_invalid_metadata():
     assert get_record_url(record) == ""
 
 
-def test_load_processed_indexes_ignores_bad_json_and_invalid_indexes(tmp_path):
-    output_path = tmp_path / "output.jsonl"
+def test_split_text_into_chunks_returns_one_chunk_when_under_limit():
+    text = "Texto corto para probar chunking."
 
-    output_path.write_text(
-        json.dumps({"source_index": 1}) + "\n"
+    chunks = split_text_into_chunks(
+        text=text,
+        max_tokens=1000,
+        model="gpt-5.4-mini",
+    )
+
+    assert chunks == [text]
+
+
+def test_split_text_into_chunks_splits_long_text_with_small_limit():
+    text = " ".join(["palabra"] * 300)
+
+    chunks = split_text_into_chunks(
+        text=text,
+        max_tokens=50,
+        model="gpt-5.4-mini",
+    )
+
+    assert len(chunks) > 1
+    assert " ".join(chunks).strip() == text.strip()
+
+
+def test_load_shard_records_ignores_bad_json_and_invalid_indexes(tmp_path):
+    shard_path = tmp_path / "part-000000.jsonl"
+
+    shard_path.write_text(
+        json.dumps({"source_index": 1, "status": "refined"}) + "\n"
         + "{invalid json\n"
-        + json.dumps({"source_index": "2"}) + "\n"
-        + json.dumps({"source_index": 3}) + "\n",
+        + json.dumps({"source_index": "2", "status": "refined"}) + "\n"
+        + json.dumps({"source_index": 3, "status": "incomplete"}) + "\n",
         encoding="utf-8",
     )
 
-    processed_indexes = load_processed_indexes(str(output_path))
+    records = load_shard_records(str(shard_path))
 
-    assert processed_indexes == {1, 3}
+    assert records == {
+        1: "refined",
+        3: "incomplete",
+    }
 
 
-def test_load_processed_indexes_returns_empty_for_missing_file(tmp_path):
+def test_load_shard_records_returns_empty_for_missing_file(tmp_path):
     missing_path = tmp_path / "missing.jsonl"
 
-    processed_indexes = load_processed_indexes(str(missing_path))
+    records = load_shard_records(str(missing_path))
 
-    assert processed_indexes == set()
+    assert records == {}
+
+
+def test_get_resume_start_index_starts_at_first_non_terminal_status(tmp_path):
+    output_dir = tmp_path / "outputs"
+    output_dir.mkdir()
+
+    connection = initialize_state_db(str(output_dir))
+
+    try:
+        mark_document_state(connection, 0, "refined", 0)
+        mark_document_state(connection, 1, "refined", 0)
+        mark_document_state(connection, 2, "error", 0)
+        mark_document_state(connection, 3, "refined", 0)
+
+        assert get_resume_start_index(connection, target_limit=10) == 2
+
+    finally:
+        connection.close()
+
+
+def test_get_resume_start_index_continues_after_last_attempt(tmp_path):
+    output_dir = tmp_path / "outputs"
+    output_dir.mkdir()
+
+    connection = initialize_state_db(str(output_dir))
+
+    try:
+        mark_document_state(connection, 0, "refined", 0)
+        mark_document_state(connection, 1, "refined", 0)
+
+        assert get_resume_start_index(connection, target_limit=10) == 2
+
+    finally:
+        connection.close()
