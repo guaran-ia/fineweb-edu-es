@@ -46,6 +46,17 @@ def write_jsonl_record(
     )
 
 
+def normalize_text(value: Any) -> str:
+    """Normalize a text field without crashing on malformed values."""
+    if value is None:
+        return ""
+
+    if isinstance(value, str):
+        return value.strip()
+
+    return str(value).strip()
+
+
 def calculate_length_ratio(
     input_text: str,
     refined_text: str,
@@ -107,11 +118,26 @@ def evaluate_record(
     if finish_reason and "length" in str(finish_reason):
         reasons.append("incomplete_generation")
 
-    original_text = record.get("text_original", "") or ""
-    refined_text = record.get("text_refined", "") or ""
+    original_text_value = record.get("text_original", "")
+    refined_text_value = record.get("text_refined", "")
 
-    original_text = original_text.strip()
-    refined_text = refined_text.strip()
+    invalid_original_text_type = (
+        original_text_value is not None
+        and not isinstance(original_text_value, str)
+    )
+    invalid_refined_text_type = (
+        refined_text_value is not None
+        and not isinstance(refined_text_value, str)
+    )
+
+    if invalid_original_text_type:
+        reasons.append("invalid_text_original_type")
+
+    if invalid_refined_text_type:
+        reasons.append("invalid_text_refined_type")
+
+    original_text = normalize_text(original_text_value)
+    refined_text = normalize_text(refined_text_value)
 
     if not original_text:
         reasons.append("empty_input")
@@ -119,17 +145,20 @@ def evaluate_record(
     if not refined_text:
         reasons.append("empty_refined_text")
 
-    length_ratio = calculate_length_ratio(
-        input_text=original_text,
-        refined_text=refined_text,
-    )
+    length_ratio = None
 
-    if length_ratio is not None:
-        if length_ratio < min_length_ratio:
-            reasons.append("refined_text_too_short")
+    if not invalid_original_text_type and not invalid_refined_text_type:
+        length_ratio = calculate_length_ratio(
+            input_text=original_text,
+            refined_text=refined_text,
+        )
 
-        if length_ratio > max_length_ratio:
-            reasons.append("refined_text_too_long")
+        if length_ratio is not None:
+            if length_ratio < min_length_ratio:
+                reasons.append("refined_text_too_short")
+
+            if length_ratio > max_length_ratio:
+                reasons.append("refined_text_too_long")
 
     if reject_unchanged and original_text == refined_text:
         reasons.append("unchanged_text")

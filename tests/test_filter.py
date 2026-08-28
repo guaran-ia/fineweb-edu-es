@@ -140,3 +140,24 @@ def test_evaluate_record_rejects_model_explanation():
 
     assert accepted is False
     assert "model_explanation_detected" in reasons
+
+
+def test_evaluate_record_rejects_non_string_text_fields():
+    record = {
+        "status": "refined",
+        "finish_reason": "stop",
+        "text_original": {"unexpected": "object"},
+        "text_refined": ["texto refinado"],
+    }
+
+    accepted, reasons, length_ratio = evaluate_record(
+        record=record,
+        min_length_ratio=0.5,
+        max_length_ratio=2.0,
+        reject_unchanged=False,
+    )
+
+    assert accepted is False
+    assert "invalid_text_original_type" in reasons
+    assert "invalid_text_refined_type" in reasons
+    assert length_ratio is None

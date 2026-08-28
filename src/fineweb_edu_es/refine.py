@@ -4,6 +4,8 @@ import math
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from glob import glob
@@ -704,6 +706,148 @@ def get_error_log_path(output_directory: str) -> str:
     )
 
 
+def emit_records_to_stdout(
+    dataset_name: str,
+    limit: int,
+    start_index: int,
+) -> None:
+    """
+    Emit dataset records as JSONL.
+
+    This mode is used by the parent process to isolate dataset loading in a
+    subprocess. It is especially useful for Helsinki, whose streaming loader can
+    trigger interpreter-shutdown issues in datasets/pyarrow.
+    """
+    records = iter_records(
+        dataset_name=dataset_name,
+        limit=limit,
+        start_index=start_index,
+        streaming=True,
+    )
+
+    for record in records:
+        sys.stdout.write(
+            json.dumps(
+                record,
+                ensure_ascii=False,
+                default=str,
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
+
+
+def iter_records_from_subprocess(
+    dataset_name: str,
+    limit: int,
+    start_index: int,
+):
+    """
+    Yield dataset records produced by a subprocess.
+
+    The parent process keeps Azure calls, sharding, and SQLite checkpointing.
+    The child process only loads and streams dataset rows as JSONL. If the child
+    exits abnormally after emitting all requested rows, the parent can still
+    finish normally.
+    """
+    expected_records = max(
+        0,
+        limit - start_index,
+    )
+
+    command = [
+        sys.executable,
+        "-m",
+        "fineweb_edu_es.refine",
+        "--dataset",
+        dataset_name,
+        "--limit",
+        str(limit),
+        "--start-index",
+        str(start_index),
+        "--emit-records",
+    ]
+
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        bufsize=1,
+    )
+
+    emitted_records = 0
+
+    try:
+        if process.stdout is None:
+            raise RuntimeError("Dataset loader subprocess did not expose stdout.")
+
+        for line in process.stdout:
+            stripped_line = line.strip()
+
+            if not stripped_line:
+                continue
+
+            try:
+                record = json.loads(stripped_line)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    "Dataset loader subprocess emitted invalid JSONL."
+                ) from exc
+
+            emitted_records += 1
+            yield record
+
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+
+        return_code = process.wait()
+
+        if return_code != 0:
+            if emitted_records < expected_records:
+                raise RuntimeError(
+                    "Dataset loader subprocess exited before emitting all "
+                    f"requested records. Return code: {return_code}. "
+                    f"Emitted: {emitted_records}/{expected_records}."
+                )
+
+            print(
+                "Warning: dataset loader subprocess exited with non-zero "
+                f"status {return_code} after emitting all requested records.",
+                file=sys.stderr,
+            )
+
+
+def iter_input_records(
+    dataset_name: str,
+    limit: int,
+    start_index: int,
+    streaming: bool = True,
+):
+    """
+    Yield input records for the main pipeline.
+
+    Helsinki is loaded in a subprocess so the parent process can exit normally
+    without forcing interpreter termination.
+    """
+    if dataset_name == "helsinki" and streaming:
+        yield from iter_records_from_subprocess(
+            dataset_name=dataset_name,
+            limit=limit,
+            start_index=start_index,
+        )
+        return
+
+    yield from iter_records(
+        dataset_name=dataset_name,
+        limit=limit,
+        start_index=start_index,
+        streaming=streaming,
+    )
+
+
 def initialize_state_db(
     output_directory: str,
 ) -> sqlite3.Connection:
@@ -1247,6 +1391,19 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    parser.add_argument(
+        "--emit-records",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
+
+    parser.add_argument(
+        "--start-index",
+        type=int,
+        default=0,
+        help=argparse.SUPPRESS,
+    )
+
     return parser.parse_args()
 
 
@@ -1256,6 +1413,9 @@ def validate_args(
     """Validate command-line argument values."""
     if args.limit <= 0:
         raise ValueError("--limit must be greater than zero.")
+
+    if args.start_index < 0:
+        raise ValueError("--start-index cannot be negative.")
 
     if args.sleep_seconds < 0:
         raise ValueError("--sleep-seconds cannot be negative.")
@@ -1271,6 +1431,14 @@ def main() -> None:
     """Execute the document-refinement pipeline."""
     args = parse_args()
     validate_args(args)
+
+    if args.emit_records:
+        emit_records_to_stdout(
+            dataset_name=args.dataset,
+            limit=args.limit,
+            start_index=args.start_index,
+        )
+        return
 
     output_directory = args.output_dir or get_default_output_directory(
         dataset_name=args.dataset,
@@ -1363,9 +1531,9 @@ def main() -> None:
             client = create_azure_client()
             deployment = get_deployment_name()
 
-        # iter_records() is updated to accept start_index while --limit keeps
-        # its meaning as the absolute target from source index 0.
-        records = iter_records(
+        # Helsinki records are loaded through iter_input_records() so that
+        # dataset loading can be isolated in a subprocess when needed.
+        records = iter_input_records(
             dataset_name=args.dataset,
             limit=args.limit,
             start_index=resume_start_index,
@@ -1611,15 +1779,6 @@ def main() -> None:
 
     finally:
         connection.close()
-
-    # FIXME: Workaround for Helsinki-NLP/fineweb-edu-translated ("spa").
-    # The output is already flushed and checkpointed before shutdown.
-    if args.dataset == "helsinki":
-        import sys
-
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0)
 
 
 if __name__ == "__main__":
