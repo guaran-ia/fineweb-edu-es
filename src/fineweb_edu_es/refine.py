@@ -392,20 +392,19 @@ def refine_chunk(
     Refine one chunk and validate the 100%-140% length requirement.
 
     One extra request is allowed if the first result violates the length rule.
+    The retry uses the exact same prompt and input chunk.
     """
     cumulative_usage = _empty_usage()
     attempts = 0
     refined_text = ""
     finish_reason: Optional[str] = None
     ratio: Optional[float] = None
-    retry_instruction = None
 
     while attempts <= LENGTH_RETRY_ATTEMPTS:
         refined_text, finish_reason, usage = refine_text(
             client=client,
             deployment=deployment,
             text=chunk,
-            extra_system_instruction=retry_instruction,
         )
 
         _merge_usage(cumulative_usage, usage)
@@ -431,14 +430,6 @@ def refine_chunk(
 
         if attempts > LENGTH_RETRY_ATTEMPTS:
             break
-
-        retry_instruction = (
-            "The previous rewrite did not satisfy the required length. "
-            "Rewrite the same input again while preserving all original "
-            "information. The refined output must be at least as long as "
-            "the input and no more than 140% of its length. Return only "
-            "the refined text."
-        )
 
     if finish_reason == "length":
         status = "incomplete"
@@ -490,9 +481,6 @@ def refine_document(
         if result["finish_reason"]:
             finish_reasons.append(result["finish_reason"])
 
-        if result["status"] != "refined":
-            document_status = result["status"]
-
         _merge_usage(cumulative_usage, result["usage"])
 
         chunk_metadata.append(
@@ -518,6 +506,10 @@ def refine_document(
                 "retry_count": result["retry_count"],
             }
         )
+
+        if result["status"] != "refined":
+            document_status = result["status"]
+            break
 
     refined_text = "\n\n".join(refined_chunks).strip()
 
@@ -596,7 +588,6 @@ def build_output_record(
         "source_index": record.get("_index"),
         "language": LANGUAGE_CODE,
         "title": record.get("title"),
-        "url": get_record_url(record),
         "text_original": original_text,
         "text_refined": refined_text,
         "metadata": record.get("metadata"),

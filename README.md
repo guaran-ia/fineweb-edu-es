@@ -14,7 +14,7 @@ their textual quality:
 -   preserve the original information;
 -   avoid shortening the content;
 -   avoid adding information that is not supported by the document;
--   preserve the basic text formatting.
+-   preserve citations and basic text formatting.
 
 Two corpora are currently supported:
 
@@ -29,27 +29,30 @@ The pipeline processes documents one by one.
 
 Each document receives a `source_index`, which represents its position
 within the corpus read from Hugging Face. This index is used to identify
-the document, track progress, and avoid processing it again once it has
-completed successfully.
+the document, track its processing state, and avoid processing it again
+after it has completed successfully.
 
 The general flow is:
 
 1.  Select the corpus.
 2.  Read documents using Hugging Face `datasets`.
 3.  Assign `source_dataset` and `source_index`.
-4.  Check the document status.
-5.  Skip documents that have already been processed successfully.
+4.  Check the document status in `state.sqlite3`.
+5.  Skip documents that have already completed successfully.
 6.  Obtain the original text.
 7.  Count its tokens.
-8.  Split it into chunks if it exceeds the maximum allowed size.
+8.  Split the document into chunks when it exceeds the maximum input
+    size.
 9.  Refine each chunk with Azure OpenAI.
-10. Validate the response.
-11. Retry when necessary.
-12. Join the refined chunks.
-13. Build the final record.
-14. Save it to the corresponding shard.
-15. Update the document status.
-16. Continue with the next document.
+10. Validate the model response.
+11. Retry the current chunk when necessary.
+12. Continue with the next chunk only when the current chunk completes
+    successfully.
+13. Join the refined chunks when the complete document succeeds.
+14. Build the final record.
+15. Save successful documents to the corresponding shard.
+16. Record failed attempts and update the document state.
+17. Continue with the next document.
 
 ------------------------------------------------------------------------
 
@@ -74,8 +77,8 @@ tokenhaven
 helsinki
 ```
 
-`--limit` specifies how many documents the execution will attempt to
-process.
+`--limit` specifies how many pending documents the execution will
+attempt to process.
 
 For example:
 
@@ -100,7 +103,7 @@ Each document receives an index:
 }
 ```
 
-Then:
+Conceptually:
 
 ``` text
 Document 1 -> source_index = 0
@@ -112,7 +115,7 @@ Document 3 -> source_index = 2
 This value makes it possible to relate the refined result to the
 position of the document in the source corpus.
 
-It is also essential for the resume mechanism.
+It is also used by the resume mechanism.
 
 ------------------------------------------------------------------------
 
@@ -132,13 +135,14 @@ The database makes it possible to determine which documents:
 -   encountered errors;
 -   remain pending.
 
-Thanks to this, a later execution can continue without unnecessarily
-sending successfully processed documents to the model again.
+This prevents successfully processed documents from being unnecessarily
+sent to the model again.
 
 Example:
 
 ``` text
 First execution:
+
 0 -> refined
 1 -> refined
 2 -> refined
@@ -149,34 +153,33 @@ First execution:
 ```
 
 In a later execution, successfully completed documents can be skipped
-and the pipeline can process the documents that still require work
-according to the state-management logic.
+while documents that still require processing remain available according
+to the state-management logic.
 
 ------------------------------------------------------------------------
 
 ## 6. Obtaining the Text
 
-The text to be refined comes from the main field of the record:
+The text to be refined comes from the main field of the source record:
 
 ``` python
 record.get("text")
 ```
 
-In the final file, it is preserved as:
+The original text is preserved in the final record as:
 
 ``` json
 "text_original": "..."
 ```
 
-The response produced by the model is stored as:
+The model response is stored as:
 
 ``` json
 "text_refined": "..."
 ```
 
-A second copy named `text_input` is not stored because the input text
-currently corresponds to the original text and that copy would be
-redundant.
+A second document-level copy named `text_input` is not stored because it
+would duplicate `text_original`.
 
 ------------------------------------------------------------------------
 
@@ -184,24 +187,22 @@ redundant.
 
 Before sending a document to the model, its token count is calculated.
 
-The current configuration uses:
+The current maximum input size per chunk is:
 
 ``` python
 DEFAULT_MAX_INPUT_TOKENS = 45_000
 ```
 
-This means that a chunk can contain at most approximately 45,000 tokens.
-
-If a document is below this limit:
+A document below the limit produces one chunk:
 
 ``` text
 Document: 2,000 tokens
         |
         v
-1 chunk
+     1 chunk
 ```
 
-If it exceeds the limit:
+A larger document is divided:
 
 ``` text
 Document: 100,000 tokens
@@ -216,23 +217,28 @@ Chunk 2 = remainder
 
 ## 8. Splitting into Chunks
 
-Long documents are not truncated. Instead of removing content, they are
-split into multiple chunks.
+Long documents are not truncated. They are split into multiple chunks so
+that their content is preserved.
 
-The algorithm attempts to find a natural cut near the limit,
+The algorithm attempts to find a natural cut near the token limit,
 prioritizing:
 
 1.  paragraph boundaries;
 2.  line breaks;
 3.  sentence endings with `.`;
 4.  question endings with `?`;
-5.  exclamation endings with `!`.
+5.  exclamation endings with `!`;
+6.  whitespace when a better boundary is not available.
 
-This reduces the possibility of cutting a sentence or word at an
-inappropriate point.
+Chunks are processed sequentially.
 
-Each chunk is processed independently, and the resulting responses are
-later joined again.
+Each chunk is refined and validated before the next chunk is sent to
+Azure OpenAI. If a chunk does not complete successfully after its
+applicable retry, processing stops for that document and the remaining
+chunks are not sent to the model.
+
+The refined chunk responses are joined only when all chunks complete
+successfully.
 
 ------------------------------------------------------------------------
 
@@ -240,15 +246,15 @@ later joined again.
 
 Each chunk is sent to the model configured in Azure OpenAI.
 
-Among other things, the prompt requests the model to:
+The refinement prompt requests the model to:
 
 -   keep the text in Spanish;
 -   improve grammar and writing quality;
 -   improve cohesion and fluency;
--   preserve the information;
+-   preserve the original information;
 -   avoid inventing facts;
 -   preserve citations and basic formatting;
--   avoid returning additional explanations.
+-   avoid returning explanations outside the refined text.
 
 The model output must contain only the refined text.
 
@@ -256,33 +262,33 @@ The model output must contain only the refined text.
 
 ## 10. Output Budget
 
-The maximum generation budget is calculated dynamically according to the
-chunk size.
+The generation budget is calculated dynamically according to the chunk
+size.
 
 The main constants are:
 
 ``` python
 TARGET_MAX_LENGTH_RATIO = 1.4
-
 COMPLETION_TOKEN_MARGIN = 256
 MIN_COMPLETION_TOKENS = 512
 MAX_COMPLETION_TOKENS = 64_000
 ```
 
 `TARGET_MAX_LENGTH_RATIO = 1.4` establishes a maximum target equivalent
-to 140% of the input text length.
+to approximately 140% of the input length.
 
-The 256-token margin prevents the generation limit from being set
-exactly at the expected size.
+The completion-token margin prevents the generation limit from being set
+exactly at the expected output size.
 
 `MIN_COMPLETION_TOKENS` and `MAX_COMPLETION_TOKENS` establish the lower
-and upper limits of the generation budget requested from the model.
+and upper bounds of the requested generation budget.
 
 ------------------------------------------------------------------------
 
 ## 11. Length Validation
 
-After receiving a response, its length is compared with the input.
+After receiving a response, its character length is compared with the
+input:
 
 ``` text
 length_ratio = refined_length / input_length
@@ -291,36 +297,43 @@ length_ratio = refined_length / input_length
 Example:
 
 ``` text
-Input:   10,000 characters
-Output:  10,300 characters
+Input:  10,000 characters
+Output: 10,300 characters
 
 length_ratio = 1.03
 ```
 
-The current requirement is for the output not to be shorter than the
-input and not to exceed approximately 140% of its length.
+The current requirement is for the refined output not to be shorter than
+the input and not to exceed approximately 140% of its length.
 
-If the response does not satisfy the length validation, one specific
-retry may be performed:
+If the response does not satisfy this validation, one length retry may
+be performed:
 
 ``` python
 LENGTH_RETRY_ATTEMPTS = 1
 ```
 
+Flow:
+
 ``` text
 Initial request
       |
       v
-Invalid length
+Validate length
+      |
+   invalid
       |
       v
-1 retry
+  1 retry
 ```
 
 The retry uses the **same original refinement prompt and the same input
 chunk**. No additional retry-specific prompt is added.
 
-This retry is different from retries caused by technical errors.
+If the retry still does not satisfy the validation, the chunk fails and
+processing of the remaining chunks for that document stops.
+
+This retry is separate from retries caused by technical API errors.
 
 ------------------------------------------------------------------------
 
@@ -334,42 +347,42 @@ INITIAL_RETRY_DELAY_SECONDS = 2.0
 RETRY_BACKOFF_FACTOR = 2.0
 ```
 
-Example:
+Conceptually:
 
 ``` text
 Initial request
       |
     fails
       |
-wait 2 s
+   wait 2 s
       |
-Retry 1
-      |
-    fails
-      |
-wait 4 s
-      |
-Retry 2
+   Retry 1
       |
     fails
       |
-wait 8 s
+   wait 4 s
       |
-Retry 3
+   Retry 2
+      |
+    fails
+      |
+   wait 8 s
+      |
+   Retry 3
 ```
 
-This mechanism can be used for temporary errors such as request limits,
-service problems, or timeouts, according to the classification
-implemented in the pipeline.
+This mechanism is intended for temporary failures such as request
+limits, service problems, or timeouts according to the error
+classification implemented in the pipeline.
 
 ------------------------------------------------------------------------
 
 ## 13. Processing Multiple Chunks
 
-Suppose the document with `source_index = 4` contains 90,000 tokens.
+Suppose a document contains enough tokens to produce three chunks:
 
 ``` text
-Document 4
+Document
    |
    +-- Chunk 0
    |
@@ -378,9 +391,9 @@ Document 4
    +-- Chunk 2
 ```
 
-Each chunk is refined and validated separately.
+Each chunk is refined and validated separately and sequentially.
 
-If all chunks complete successfully:
+When all chunks succeed:
 
 ``` text
 Chunk 0 -> refined
@@ -388,21 +401,42 @@ Chunk 1 -> refined
 Chunk 2 -> refined
               |
               v
-       join results
+         join results
               |
               v
-Document 4 -> refined
+      Document -> refined
 ```
 
-Chunk information is preserved because it makes it possible to audit
-what happened with long documents.
+If a chunk fails after its retry:
+
+``` text
+Chunk 0 -> refined
+Chunk 1 -> invalid length
+              |
+              v
+       retry same chunk
+              |
+              v
+Chunk 1 -> invalid_length
+              |
+              v
+Chunk 2 -> not processed
+```
+
+Processing stops as soon as a chunk fails definitively. This avoids
+sending unnecessary remaining chunks to Azure OpenAI when the complete
+document can no longer be considered successfully refined.
+
+`chunk_count` represents the number of chunks created from the original
+document. The `chunks` metadata records the chunks that were actually
+processed.
 
 ------------------------------------------------------------------------
 
 ## 14. Final Record
 
-After removing redundant fields, the record preserves information about
-the original document, the refinement, and the processing operation.
+A successful record preserves information about the source document, the
+refinement, and the processing operation.
 
 Simplified example:
 
@@ -451,54 +485,20 @@ Simplified example:
 }
 ```
 
-### Removed Redundant Fields
-
-The following fields are no longer stored at document level:
-
-``` text
-text_input
-input_length
-input_tokens
-was_chunked
-```
-
-The URL is also prevented from being duplicated. The normalized URL
-remains at the top level:
-
-``` json
-"url": "https://..."
-```
-
-and `url` is removed from the copy of `metadata`.
-
-Important: `metadata.orig_text` from TokenHaven is not removed because
-it does not represent the same content as `text_original`.
-
-``` text
-metadata.orig_text
-    -> original source text, for example in English
-
-text_original
-    -> Spanish version from the corpus received by our pipeline
-
-text_refined
-    -> Spanish version refined by our model
-```
-
 ------------------------------------------------------------------------
 
 ## 15. Shards
 
-The results do not need to be stored in a single enormous JSONL file.
+Successful results are stored in JSONL shards instead of one extremely
+large file.
 
-Shards are used instead. A shard is a file containing a group of
-results.
-
-Example:
+The default shard size is:
 
 ``` python
 DEFAULT_SHARD_SIZE = 10_000
 ```
+
+Example:
 
 ``` text
 part-000000.jsonl
@@ -507,47 +507,54 @@ part-000002.jsonl
 ...
 ```
 
-Conceptually:
+Each successful document occupies one JSONL record. Chunks are not
+stored as separate shard rows; their processing information is nested
+inside the document's `chunks` field.
 
-``` text
-part-000000.jsonl -> first 10,000 indices
-part-000001.jsonl -> next 10,000
-part-000002.jsonl -> next 10,000
-```
-
-This makes it easier to work with corpora containing millions of
-documents and avoids depending on one extremely large file.
-
-For testing, a small shard size such as 10 can be configured to quickly
-verify shard rotation.
+This design makes it easier to process corpora containing millions of
+documents without depending on one enormous output file.
 
 ------------------------------------------------------------------------
 
-## 16. What Happens if a Document Fails
+## 16. Failed Documents
 
-A failure in one document should not cause all previous processing to be
-lost.
+A failure in one document does not remove or invalidate previously
+completed work.
+
+If a chunk fails definitively, the remaining chunks of that document are
+not processed.
+
+The failed document is not written to a successful `part-XXXXXX.jsonl`
+shard. Its failed attempt is recorded in:
 
 ``` text
-0    -> refined
-1    -> refined
-...
+errors.jsonl
+```
+
+and its processing state is maintained in:
+
+``` text
+state.sqlite3
+```
+
+The pipeline can then continue with subsequent documents.
+
+Conceptually:
+
+``` text
 9887 -> refined
 9888 -> error
 9889 -> refined
-...
 ```
 
-The failed document's state is recorded, and the pipeline can continue
-with subsequent documents according to the implemented logic.
-
-Successfully processed documents remain saved.
+Successfully processed documents remain stored in their corresponding
+shards.
 
 ------------------------------------------------------------------------
 
 ## 17. Subsequent Executions
 
-Suppose the pipeline is first run with:
+Suppose the pipeline is first executed with:
 
 ``` bash
 --limit 10
@@ -555,24 +562,24 @@ Suppose the pipeline is first run with:
 
 and the first 10 documents complete successfully.
 
-In a later execution:
+A later execution can use:
 
 ``` bash
 --limit 20
 ```
 
-the system checks the stored state and avoids processing already
-completed documents again, continuing with pending documents until the
-requested amount of work for the execution is reached.
+The system checks the stored state and avoids processing successfully
+completed documents again.
 
-The purpose of `--limit` is to control how much work is performed,
-rather than forcing every execution to begin from index zero.
+The purpose of `--limit` is to control how much pending work is
+attempted during an execution rather than forcing every execution to
+begin from index zero.
 
 ------------------------------------------------------------------------
 
 ## 18. `--overwrite`
 
-`--overwrite` should be used when the dataset output needs to be started
+`--overwrite` is used when the output for a dataset needs to be started
 again.
 
 ``` bash
@@ -582,8 +589,8 @@ PYTHONPATH=src python -m fineweb_edu_es.refine \
   --overwrite
 ```
 
-It should be used carefully because it represents a new execution over
-the existing output according to the pipeline's reset logic.
+It should be used carefully because it resets the existing output
+according to the pipeline's overwrite logic.
 
 For a normal execution that should continue existing work, `--overwrite`
 should not be used.
@@ -592,7 +599,7 @@ should not be used.
 
 ## 19. Recommended Test
 
-Before processing large numbers of documents:
+Before processing a large number of documents, run a small test:
 
 ``` bash
 PYTHONPATH=src python -m fineweb_edu_es.refine \
@@ -602,25 +609,20 @@ PYTHONPATH=src python -m fineweb_edu_es.refine \
 
 Verify:
 
--   that the expected files are created;
--   that `source_index` is correct;
--   that `text_original` is complete;
--   that `text_refined` is actually different when appropriate;
--   that `status` is `refined`;
--   that `error` is `null`;
--   that the counts are reasonable;
--   that chunks are recorded correctly.
+-   the expected files are created;
+-   `source_index` is correct;
+-   `text_original` is complete;
+-   `text_refined` contains the refined result;
+-   successful documents have `status = refined`;
+-   successful documents have `error = null`;
+-   token and length counts are reasonable;
+-   chunk metadata is correct;
+-   a failed chunk prevents subsequent chunks of that document from
+    being sent;
+-   successful records are stored in shards;
+-   failed attempts are recorded separately.
 
-Then progressively increase the amount:
-
-``` text
-10
-100
-800
-...
-```
-
-before starting a large-scale execution.
+Then progressively increase the amount of processed data.
 
 ------------------------------------------------------------------------
 
@@ -630,105 +632,106 @@ before starting a large-scale execution.
                          START
                            |
                            v
-                    Select dataset
+                     Select dataset
                   TokenHaven / Helsinki
                            |
                            v
-                  Hugging Face datasets
+                  Read source records
                            |
                            v
-                    Read next record
-                           |
-                           v
-             Assign source_dataset/index
+              Assign source_dataset/index
                            |
                            v
                   Check state.sqlite3
                            |
-                +----------+----------+
-                |                     |
-        Already processed           Pending
-                |                     |
-                v                     v
-              Skip               Obtain text
-                                      |
-                                      v
-                                 Count tokens
-                                      |
-                         +------------+------------+
-                         |                         |
-                    <= 45,000                 > 45,000
-                         |                         |
-                         v                         v
-                      1 chunk              Split into chunks
-                         |                         |
-                         +------------+------------+
-                                      |
-                                      v
-                            Send chunk to Azure
-                                      |
-                                      v
-                          Receive refined text
-                                      |
-                                      v
-                         Validate length/output
-                                      |
-                    +-----------------+-----------------+
-                    |                                   |
-                  valid                               invalid
-                    |                                   |
-                    |                     Retry with the same prompt
-                    |                        and the same chunk
-                    |                                   |
-                    +-----------------+-----------------+
-                                      |
-                                      v
-                          Technical API error?
-                                      |
-                         +------------+------------+
-                         |                         |
-                        No                        Yes
-                         |                         |
-                         |                 Retries with
-                         |               exponential backoff
-                         |                         |
-                         +------------+------------+
-                                      |
-                                      v
-                          Process all chunks
-                                      |
-                                      v
-                           Join refined texts
-                                      |
-                                      v
-                           Build final record
-                                      |
-                                      v
-                     Save to part-XXXXXX.jsonl
-                                      |
-                                      v
-                         Update state.sqlite3
-                                      |
-                                      v
-                         Documents remaining?
-                             |              |
-                            Yes             No
-                             |              |
-                             +--> repeat     v
-                                           END
+                 +---------+---------+
+                 |                   |
+        Already refined           Pending
+                 |                   |
+                 v                   v
+               Skip             Obtain text
+                                     |
+                                     v
+                                Count tokens
+                                     |
+                          +----------+----------+
+                          |                     |
+                     <= 45,000             > 45,000
+                          |                     |
+                          v                     v
+                       1 chunk            Split into chunks
+                          |                     |
+                          +----------+----------+
+                                     |
+                                     v
+                            Send current chunk
+                              to Azure OpenAI
+                                     |
+                                     v
+                            Receive refined text
+                                     |
+                                     v
+                         Validate output/length
+                                     |
+                         +-----------+-----------+
+                         |                       |
+                       valid                   invalid
+                         |                       |
+                         |                 retry same prompt
+                         |                  and same chunk
+                         |                       |
+                         +-----------+-----------+
+                                     |
+                                     v
+                            Chunk successful?
+                               |          |
+                              Yes         No
+                               |          |
+                               v          v
+                         More chunks?  Stop document
+                           |      |        |
+                          Yes     No       v
+                           |      |   Record failure
+                           |      |   in errors/state
+                           |      |
+                           |      v
+                           |   Join refined chunks
+                           |      |
+                           |      v
+                           |   Build final record
+                           |      |
+                           |      v
+                           |   Save to shard
+                           |
+                           +--> Process next chunk
+
+                                     |
+                                     v
+                            Update document state
+                                     |
+                                     v
+                           Documents remaining?
+                               |          |
+                              Yes         No
+                               |          |
+                               +--> repeat |
+                                          v
+                                         END
 ```
 
 ------------------------------------------------------------------------
 
 ## Summary
 
-The design aims to meet four main objectives:
+The pipeline is designed around four main objectives:
 
 1.  **Do not lose content:** long documents are split into chunks
     instead of being truncated.
 2.  **Do not repeat work:** state tracking identifies documents that
-    have already been processed.
-3.  **Tolerate failures:** an error in one document or request should
-    not destroy previous progress.
-4.  **Scale:** shards and incremental processing make it possible to
-    progressively process corpora containing millions of documents.
+    have already completed successfully.
+3.  **Tolerate failures:** a failed chunk stops the current document
+    without destroying previous progress or wasting calls on its
+    remaining chunks.
+4.  **Scale:** shards, state tracking, and incremental processing make
+    it possible to progressively process corpora containing millions of
+    documents.
