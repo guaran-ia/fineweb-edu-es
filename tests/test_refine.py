@@ -7,6 +7,7 @@ from fineweb_edu_es.refine import (
     load_shard_records,
     mark_document_state,
     split_text_into_chunks,
+    build_output_record,
 )
 
 
@@ -131,3 +132,22 @@ def test_get_resume_start_index_continues_after_last_attempt(tmp_path):
 
     finally:
         connection.close()
+
+def test_build_output_record_preserves_url_from_metadata():
+    record = {
+        "id": "doc-1",
+        "text": "Texto original",
+        "metadata": {"url": "https://example.com/documento"},
+        "_source_dataset": "helsinki",
+        "_index": 0,
+    }
+
+    output = build_output_record(
+        record=record,
+        refined_text="Texto refinado",
+        status="refined",
+        refinement_model="test-model",
+        finish_reason="stop",
+    )
+
+    assert output["url"] == "https://example.com/documento"

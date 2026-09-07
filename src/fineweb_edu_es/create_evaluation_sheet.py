@@ -3,6 +3,7 @@ import json
 import os
 import random
 import sys
+import subprocess
 from typing import Any, Dict, List, Optional
 
 from datasets import load_dataset
@@ -276,10 +277,25 @@ def main() -> None:
     print(f"Saved evaluation sheet to {OUTPUT_PATH}", flush=True)
     print(f"Final counts: {found_counts}", flush=True)
 
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(0)
+SUBPROCESS_ENV_VAR = "FINEWEB_EDU_ES_EVALUATION_SHEET_CHILD"
+
+
+def run_main_in_subprocess() -> int:
+    env = os.environ.copy()
+    env[SUBPROCESS_ENV_VAR] = "1"
+
+    command = [
+        sys.executable,
+        "-m",
+        "fineweb_edu_es.create_evaluation_sheet",
+    ]
+
+    completed = subprocess.run(command, env=env, check=False)
+    return completed.returncode
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get(SUBPROCESS_ENV_VAR) == "1":
+        main()
+    else:
+        raise SystemExit(run_main_in_subprocess())

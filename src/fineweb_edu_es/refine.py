@@ -584,6 +584,7 @@ def build_output_record(
 
     return {
         "id": get_record_id(record),
+        "url": get_record_url(record),
         "source_dataset": record.get("_source_dataset"),
         "source_index": record.get("_index"),
         "language": LANGUAGE_CODE,
