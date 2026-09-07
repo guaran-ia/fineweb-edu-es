@@ -48,25 +48,35 @@ def test_get_record_url_returns_empty_for_invalid_metadata():
     assert get_record_url(record) == ""
 
 
-def test_split_text_into_chunks_returns_one_chunk_when_under_limit():
+def test_split_text_into_chunks_returns_one_chunk_when_under_limit(monkeypatch):
+    monkeypatch.setattr(
+        "fineweb_edu_es.refine.count_tokens",
+        lambda text, model=None: len(text.split()),
+    )
+
     text = "Texto corto para probar chunking."
 
     chunks = split_text_into_chunks(
         text=text,
         max_tokens=1000,
-        model="gpt-5.4-mini",
+        model="test-model",
     )
 
     assert chunks == [text]
 
 
-def test_split_text_into_chunks_splits_long_text_with_small_limit():
+def test_split_text_into_chunks_splits_long_text_with_small_limit(monkeypatch):
+    monkeypatch.setattr(
+        "fineweb_edu_es.refine.count_tokens",
+        lambda text, model=None: len(text.split()),
+    )
+
     text = " ".join(["palabra"] * 300)
 
     chunks = split_text_into_chunks(
         text=text,
         max_tokens=50,
-        model="gpt-5.4-mini",
+        model="test-model",
     )
 
     assert len(chunks) > 1
