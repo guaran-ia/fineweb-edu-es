@@ -22,6 +22,13 @@ def normalize_text(value: Any) -> str:
     return str(value)
 
 
+def ensure_parent_dir(path: str) -> None:
+    parent_dir = os.path.dirname(path)
+
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
+
 def canonicalize_text(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = text.lower()
@@ -98,12 +105,11 @@ def deduplicate_jsonl(
     num_perm: int,
     shingle_size: int,
 ) -> None:
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    os.makedirs(os.path.dirname(duplicates_path), exist_ok=True)
+    ensure_parent_dir(output_path)
+    ensure_parent_dir(duplicates_path)
 
     lsh = MinHashLSH(threshold=threshold, num_perm=num_perm)
 
-    kept_docs: Dict[str, Dict[str, Any]] = {}
     kept_shingles: Dict[str, set[str]] = {}
 
     total = 0
@@ -196,7 +202,6 @@ def deduplicate_jsonl(
             }
 
             lsh.insert(record_id, minhash, check_duplication=False)
-            kept_docs[record_id] = record
             kept_shingles[record_id] = shingles
 
             output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
