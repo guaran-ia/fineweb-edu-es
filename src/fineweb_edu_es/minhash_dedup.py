@@ -17,8 +17,10 @@ DEFAULT_THRESHOLD = 0.8
 def normalize_text(value: Any) -> str:
     if value is None:
         return ""
+
     if isinstance(value, str):
         return value
+
     return str(value)
 
 
@@ -34,6 +36,7 @@ def canonicalize_text(text: str) -> str:
     text = text.lower()
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"[^\w\s]", "", text, flags=re.UNICODE)
+
     return text.strip()
 
 
@@ -41,7 +44,10 @@ def tokenize(text: str) -> List[str]:
     return re.findall(r"\w+", text, flags=re.UNICODE)
 
 
-def get_shingles(text: str, size: int = DEFAULT_SHINGLE_SIZE) -> set[str]:
+def get_shingles(
+    text: str,
+    size: int = DEFAULT_SHINGLE_SIZE,
+) -> set[str]:
     tokens = tokenize(text)
 
     if not tokens:
@@ -62,33 +68,57 @@ def compute_minhash(
     shingle_size: int = DEFAULT_SHINGLE_SIZE,
 ) -> tuple[MinHash, set[str]]:
     canonical_text = canonicalize_text(text)
-    shingles = get_shingles(canonical_text, shingle_size)
+
+    shingles = get_shingles(
+        canonical_text,
+        shingle_size,
+    )
 
     minhash = MinHash(num_perm=num_perm)
 
     for shingle in shingles:
-        minhash.update(shingle.encode("utf-8"))
+        minhash.update(
+            shingle.encode("utf-8")
+        )
 
     return minhash, shingles
 
 
-def jaccard_similarity(shingles_a: set[str], shingles_b: set[str]) -> float:
+def jaccard_similarity(
+    shingles_a: set[str],
+    shingles_b: set[str],
+) -> float:
     union = shingles_a | shingles_b
 
     if not union:
         return 0.0
 
-    return len(shingles_a & shingles_b) / len(union)
+    intersection = shingles_a & shingles_b
+
+    return len(intersection) / len(union)
 
 
-def get_record_id(record: Dict[str, Any], fallback_index: int) -> str:
-    record_id = record.get("id")
+def get_record_id(
+    record: Dict[str, Any],
+    fallback_index: int,
+) -> str:
+    record_id = normalize_text(
+        record.get("id")
+    ).strip()
 
     if record_id:
-        return normalize_text(record_id)
+        return record_id
 
-    dataset = normalize_text(record.get("source_dataset")).strip() or "doc"
-    source_index = record.get("source_index")
+    dataset = (
+        normalize_text(
+            record.get("source_dataset")
+        ).strip()
+        or "doc"
+    )
+
+    source_index = record.get(
+        "source_index"
+    )
 
     if source_index is not None:
         return f"{dataset}_{source_index}"
@@ -96,8 +126,8 @@ def get_record_id(record: Dict[str, Any], fallback_index: int) -> str:
     return f"{dataset}_{fallback_index}"
 
 
-def deduplicate_jsonl(
-    input_path: str,
+def deduplicate_jsonl_files(
+    input_paths: List[str],
     output_path: str,
     duplicates_path: str,
     text_field: str,
@@ -108,111 +138,262 @@ def deduplicate_jsonl(
     ensure_parent_dir(output_path)
     ensure_parent_dir(duplicates_path)
 
-    lsh = MinHashLSH(threshold=threshold, num_perm=num_perm)
+    # Global index shared by ALL batches.
+    # It is created only once and is not reset
+    # when moving to the next input file.
+    lsh = MinHashLSH(
+        threshold=threshold,
+        num_perm=num_perm,
+    )
 
+    # Shingles of documents already accepted.
+    # Used to calculate exact Jaccard similarity
+    # after LSH returns possible candidates.
     kept_shingles: Dict[str, set[str]] = {}
+
+    # Maps the internal LSH key to the original
+    # document ID.
+    kept_record_ids: Dict[str, str] = {}
 
     total = 0
     kept = 0
     duplicates = 0
     empty_text = 0
+    global_index = 0
 
     duplicate_rows = []
 
-    with open(input_path, "r", encoding="utf-8") as input_file, open(
-        output_path, "w", encoding="utf-8"
+    with open(
+        output_path,
+        "w",
+        encoding="utf-8",
     ) as output_file:
-        for index, line in enumerate(tqdm(input_file, desc="Deduplicating")):
-            if not line.strip():
-                continue
 
-            total += 1
-            record = json.loads(line)
-
-            text = normalize_text(record.get(text_field)).strip()
-
-            if not text:
-                empty_text += 1
-                record.setdefault("duplicate", {})
-                record["duplicate"]["minhash"] = {
-                    "has_duplicate": False,
-                    "duplicate_of": None,
-                    "similarity": None,
-                    "reason": "empty_text",
-                }
-                output_file.write(
-                    json.dumps(record, ensure_ascii=False) + "\n"
-                )
-                kept += 1
-                continue
-
-            record_id = get_record_id(record, index)
-            minhash, shingles = compute_minhash(
-                text=text,
-                num_perm=num_perm,
-                shingle_size=shingle_size,
+        for input_path in input_paths:
+            print()
+            print(
+                f"Processing batch: {input_path}"
             )
 
-            candidate_ids = lsh.query(minhash)
+            with open(
+                input_path,
+                "r",
+                encoding="utf-8",
+            ) as input_file:
 
-            duplicate_of: Optional[str] = None
-            duplicate_similarity: Optional[float] = None
+                for line in tqdm(
+                    input_file,
+                    desc=os.path.basename(
+                        input_path
+                    ),
+                ):
+                    if not line.strip():
+                        continue
 
-            for candidate_id in candidate_ids:
-                similarity = jaccard_similarity(
-                    shingles,
-                    kept_shingles[candidate_id],
-                )
+                    record = json.loads(line)
 
-                if similarity >= threshold:
-                    duplicate_of = candidate_id
-                    duplicate_similarity = similarity
-                    break
+                    total += 1
+                    global_index += 1
 
-            record.setdefault("duplicate", {})
+                    text = normalize_text(
+                        record.get(text_field)
+                    ).strip()
 
-            if duplicate_of is not None:
-                duplicates += 1
-                record["duplicate"]["minhash"] = {
-                    "has_duplicate": True,
-                    "duplicate_of": duplicate_of,
-                    "similarity": duplicate_similarity,
-                    "threshold": threshold,
-                    "shingle_size": shingle_size,
-                    "num_perm": num_perm,
-                }
+                    record_id = get_record_id(
+                        record,
+                        global_index,
+                    )
 
-                duplicate_rows.append(
-                    {
-                        "id": record_id,
-                        "duplicate_of": duplicate_of,
-                        "similarity": duplicate_similarity,
+                    if not text:
+                        empty_text += 1
+
+                        record.setdefault(
+                            "duplicate",
+                            {},
+                        )
+
+                        record["duplicate"][
+                            "minhash"
+                        ] = {
+                            "has_duplicate": False,
+                            "duplicate_of": None,
+                            "similarity": None,
+                            "reason": "empty_text",
+                        }
+
+                        output_file.write(
+                            json.dumps(
+                                record,
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+
+                        kept += 1
+
+                        continue
+
+                    # MinHash is calculated for
+                    # EACH DOCUMENT, not each batch.
+                    minhash, shingles = (
+                        compute_minhash(
+                            text=text,
+                            num_perm=num_perm,
+                            shingle_size=(
+                                shingle_size
+                            ),
+                        )
+                    )
+
+                    # Query the GLOBAL LSH.
+                    #
+                    # If we are processing batch 2,
+                    # this index already contains
+                    # documents accepted from batch 1.
+                    candidate_keys = lsh.query(
+                        minhash
+                    )
+
+                    duplicate_of: Optional[
+                        str
+                    ] = None
+
+                    duplicate_similarity: Optional[
+                        float
+                    ] = None
+
+                    for candidate_key in (
+                        candidate_keys
+                    ):
+                        similarity = (
+                            jaccard_similarity(
+                                shingles,
+                                kept_shingles[
+                                    candidate_key
+                                ],
+                            )
+                        )
+
+                        if similarity >= threshold:
+                            duplicate_of = (
+                                kept_record_ids[
+                                    candidate_key
+                                ]
+                            )
+
+                            duplicate_similarity = (
+                                similarity
+                            )
+
+                            break
+
+                    record.setdefault(
+                        "duplicate",
+                        {},
+                    )
+
+                    if duplicate_of is not None:
+                        duplicates += 1
+
+                        record["duplicate"][
+                            "minhash"
+                        ] = {
+                            "has_duplicate": True,
+                            "duplicate_of": (
+                                duplicate_of
+                            ),
+                            "similarity": (
+                                duplicate_similarity
+                            ),
+                            "threshold": threshold,
+                            "shingle_size": (
+                                shingle_size
+                            ),
+                            "num_perm": num_perm,
+                        }
+
+                        duplicate_rows.append(
+                            {
+                                "id": record_id,
+                                "duplicate_of": (
+                                    duplicate_of
+                                ),
+                                "similarity": (
+                                    duplicate_similarity
+                                ),
+                                "source_file": (
+                                    input_path
+                                ),
+                            }
+                        )
+
+                        # Duplicate:
+                        # do not write it to the
+                        # unique output and do not
+                        # insert it into the LSH.
+                        continue
+
+                    record["duplicate"][
+                        "minhash"
+                    ] = {
+                        "has_duplicate": False,
+                        "duplicate_of": None,
+                        "similarity": None,
+                        "threshold": threshold,
+                        "shingle_size": (
+                            shingle_size
+                        ),
+                        "num_perm": num_perm,
                     }
-                )
 
-                continue
+                    # Use an internal unique key.
+                    # This avoids problems if IDs
+                    # are ever repeated.
+                    lsh_key = (
+                        f"doc_{global_index}"
+                    )
 
-            record["duplicate"]["minhash"] = {
-                "has_duplicate": False,
-                "duplicate_of": None,
-                "similarity": None,
-                "threshold": threshold,
-                "shingle_size": shingle_size,
-                "num_perm": num_perm,
-            }
+                    lsh.insert(
+                        lsh_key,
+                        minhash,
+                        check_duplication=False,
+                    )
 
-            lsh.insert(record_id, minhash, check_duplication=False)
-            kept_shingles[record_id] = shingles
+                    kept_shingles[
+                        lsh_key
+                    ] = shingles
 
-            output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
-            kept += 1
+                    kept_record_ids[
+                        lsh_key
+                    ] = record_id
 
-    with open(duplicates_path, "w", encoding="utf-8") as duplicates_file:
+                    output_file.write(
+                        json.dumps(
+                            record,
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+
+                    kept += 1
+
+    with open(
+        duplicates_path,
+        "w",
+        encoding="utf-8",
+    ) as duplicates_file:
+
         for row in duplicate_rows:
-            duplicates_file.write(json.dumps(row, ensure_ascii=False) + "\n")
+            duplicates_file.write(
+                json.dumps(
+                    row,
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
 
     report = {
-        "input_path": input_path,
+        "input_paths": input_paths,
         "output_path": output_path,
         "duplicates_path": duplicates_path,
         "text_field": text_field,
@@ -225,27 +406,87 @@ def deduplicate_jsonl(
         "shingle_size": shingle_size,
     }
 
-    report_path = os.path.splitext(duplicates_path)[0] + "_report.json"
+    report_path = (
+        os.path.splitext(
+            duplicates_path
+        )[0]
+        + "_report.json"
+    )
 
-    with open(report_path, "w", encoding="utf-8") as report_file:
-        json.dump(report, report_file, indent=2, ensure_ascii=False)
+    with open(
+        report_path,
+        "w",
+        encoding="utf-8",
+    ) as report_file:
+        json.dump(
+            report,
+            report_file,
+            indent=2,
+            ensure_ascii=False,
+        )
 
+    print()
     print("Deduplication finished")
-    print(json.dumps(report, indent=2, ensure_ascii=False))
+    print(
+        json.dumps(
+            report,
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Deduplicate JSONL records using MinHash + LSH."
+        description=(
+            "Deduplicate JSONL records "
+            "inside and across batches "
+            "using MinHash + LSH."
+        )
     )
 
-    parser.add_argument("--input", required=True)
-    parser.add_argument("--output", required=True)
-    parser.add_argument("--duplicates-output", required=True)
-    parser.add_argument("--text-field", default="text_original")
-    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
-    parser.add_argument("--num-perm", type=int, default=DEFAULT_NUM_PERM)
-    parser.add_argument("--shingle-size", type=int, default=DEFAULT_SHINGLE_SIZE)
+    parser.add_argument(
+        "--input",
+        nargs="+",
+        required=True,
+        help=(
+            "One or more JSONL batches "
+            "processed in order."
+        ),
+    )
+
+    parser.add_argument(
+        "--output",
+        required=True,
+    )
+
+    parser.add_argument(
+        "--duplicates-output",
+        required=True,
+    )
+
+    parser.add_argument(
+        "--text-field",
+        default="text_original",
+    )
+
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+    )
+
+    parser.add_argument(
+        "--num-perm",
+        type=int,
+        default=DEFAULT_NUM_PERM,
+    )
+
+    parser.add_argument(
+        "--shingle-size",
+        type=int,
+        default=DEFAULT_SHINGLE_SIZE,
+    )
 
     return parser.parse_args()
 
@@ -253,10 +494,12 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    deduplicate_jsonl(
-        input_path=args.input,
+    deduplicate_jsonl_files(
+        input_paths=args.input,
         output_path=args.output,
-        duplicates_path=args.duplicates_output,
+        duplicates_path=(
+            args.duplicates_output
+        ),
         text_field=args.text_field,
         threshold=args.threshold,
         num_perm=args.num_perm,
