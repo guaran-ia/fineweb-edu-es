@@ -1,6 +1,6 @@
 import json
 
-from fineweb_edu_es.refine import (
+from refine import (
     get_record_url,
     get_resume_start_index,
     initialize_state_db,
@@ -50,7 +50,7 @@ def test_get_record_url_returns_empty_for_invalid_metadata():
 
 def test_split_text_into_chunks_returns_one_chunk_when_under_limit(monkeypatch):
     monkeypatch.setattr(
-        "fineweb_edu_es.refine.count_tokens",
+        "refinement_common.count_tokens",
         lambda text, model=None: len(text.split()),
     )
 
@@ -67,7 +67,7 @@ def test_split_text_into_chunks_returns_one_chunk_when_under_limit(monkeypatch):
 
 def test_split_text_into_chunks_splits_long_text_with_small_limit(monkeypatch):
     monkeypatch.setattr(
-        "fineweb_edu_es.refine.count_tokens",
+        "refinement_common.count_tokens",
         lambda text, model=None: len(text.split()),
     )
 

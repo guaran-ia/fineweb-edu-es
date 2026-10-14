@@ -3,7 +3,7 @@ from typing import Any, Dict, Iterator, Optional
 
 from datasets import load_dataset
 
-from .azure_client import load_environment
+from azure_client import load_environment
 
 import os
 

@@ -20,5 +20,20 @@ dependencies = [
     "datasketch==2.0.0",
 ]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = []
+py-modules = [
+    "refinement_common",
+    "azure_client",
+    "create_evaluation_sheet",
+    "dataset_sources",
+    "filter",
+    "minhash_dedup",
+    "prompt_en",
+    "prompt_es",
+    "refine",
+    "refine_fineweb_sample",
+    "select_fineweb_sample",
+    "token_utils",
+]

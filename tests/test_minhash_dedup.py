@@ -1,6 +1,6 @@
 import json
 
-from fineweb_edu_es.minhash_dedup import deduplicate_jsonl
+from minhash_dedup import deduplicate_jsonl
 
 
 def test_deduplicate_jsonl_allows_current_directory_outputs(

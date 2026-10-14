@@ -1,3 +1,16 @@
+from refinement_common import (
+    empty_usage as common_empty_usage,
+    extract_usage as common_extract_usage,
+    merge_usage as common_merge_usage,
+    get_completion_token_budget as common_completion_token_budget,
+    _find_natural_cut,
+    _largest_prefix_within_token_limit,
+    is_retryable_error,
+    normalize_text,
+    split_text_into_chunks,
+    utc_now_iso,
+)
+
 import argparse
 import json
 import math
@@ -16,8 +29,9 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from tqdm import tqdm
 
-from .prompts_fineweb import build_fineweb_refinement_prompt
-from .token_utils import count_tokens
+from prompt_en import build_fineweb_refinement_prompt
+from prompt_es import build_refinement_prompt
+from token_utils import count_tokens
 
 
 DEFAULT_INPUT = "outputs/fineweb_random_100000.jsonl"
@@ -29,7 +43,7 @@ TERRA_ENDPOINT = (
 )
 TERRA_DEPLOYMENT = "gpt-5.6-terra"
 
-_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 
 DEFAULT_MAX_INPUT_TOKENS = 45_000
 DEFAULT_MAX_RETRIES = 3
@@ -59,20 +73,8 @@ class ContentFilterError(RuntimeError):
 
 
 
-def normalize_text(value: Any) -> str:
-    if value is None:
-        return ""
-
-    if isinstance(value, str):
-        return value
-
-    return str(value)
 
 
-def utc_now_iso() -> str:
-    return datetime.now(
-        timezone.utc
-    ).isoformat()
 
 
 def ensure_directory(path: str) -> None:
@@ -132,325 +134,37 @@ def get_worker_client() -> OpenAI:
     return client
 
 
-def _find_natural_cut(
-    text: str,
-    minimum_position: int,
-) -> int:
-    separators = [
-        "\n\n",
-        "\n",
-        ". ",
-        "? ",
-        "! ",
-        " ",
-    ]
-
-    for separator in separators:
-        cut = text.rfind(
-            separator,
-            minimum_position,
-        )
-
-        if cut == -1:
-            continue
-
-        if separator == "\n\n":
-            return cut + 2
-
-        if separator == "\n":
-            return cut + 1
-
-        if separator in {
-            ". ",
-            "? ",
-            "! ",
-        }:
-            return cut + 1
-
-        return cut + 1
-
-    return -1
 
 
-def _largest_prefix_within_token_limit(
-    text: str,
-    max_tokens: int,
-    model: str,
-) -> int:
-    low = 0
-    high = len(text)
-
-    while low < high:
-        middle = (
-            low + high + 1
-        ) // 2
-
-        token_count = count_tokens(
-            text[:middle],
-            model=model,
-        )
-
-        if token_count <= max_tokens:
-            low = middle
-        else:
-            high = middle - 1
-
-    return low
 
 
-def split_text_into_chunks(
-    text: str,
-    max_tokens: int,
-    model: str,
-) -> List[str]:
-    clean_text = text.strip()
-
-    if not clean_text:
-        return []
-
-    if (
-        count_tokens(
-            clean_text,
-            model=model,
-        )
-        <= max_tokens
-    ):
-        return [clean_text]
-
-    chunks: List[str] = []
-    remaining = clean_text
-
-    while remaining:
-        if (
-            count_tokens(
-                remaining,
-                model=model,
-            )
-            <= max_tokens
-        ):
-            chunks.append(
-                remaining.strip()
-            )
-            break
-
-        prefix_length = (
-            _largest_prefix_within_token_limit(
-                text=remaining,
-                max_tokens=max_tokens,
-                model=model,
-            )
-        )
-
-        if prefix_length <= 0:
-            raise RuntimeError(
-                "Unable to create a chunk "
-                "within the token limit."
-            )
-
-        candidate = remaining[
-            :prefix_length
-        ]
-
-        minimum_position = int(
-            len(candidate) * 0.70
-        )
-
-        natural_cut = _find_natural_cut(
-            candidate,
-            minimum_position,
-        )
-
-        cut_position = (
-            natural_cut
-            if natural_cut > 0
-            else prefix_length
-        )
-
-        chunk = remaining[
-            :cut_position
-        ].strip()
-
-        if not chunk:
-            chunk = remaining[
-                :prefix_length
-            ].strip()
-
-            cut_position = (
-                prefix_length
-            )
-
-        chunks.append(chunk)
-
-        remaining = remaining[
-            cut_position:
-        ].lstrip()
-
-    return chunks
 
 
-def is_retryable_error(
-    exc: Exception,
-) -> bool:
-    status_code = getattr(
-        exc,
-        "status_code",
-        None,
-    )
 
-    if status_code in {
-        408,
-        409,
-        429,
-        500,
-        502,
-        503,
-        504,
-    }:
-        return True
 
-    if status_code in {
-        400,
-        401,
-        403,
-        404,
-    }:
-        return False
+def empty_usage():
+    return common_empty_usage()
 
-    message = str(exc).lower()
 
-    retryable_fragments = [
-        "rate limit",
-        "timeout",
-        "timed out",
-        "connection reset",
-        "connection aborted",
-        "temporarily unavailable",
-        "service unavailable",
-        "internal server error",
-        "bad gateway",
-        "gateway timeout",
-    ]
+def extract_usage(response):
+    return common_extract_usage(response, "responses")
 
-    return any(
-        fragment in message
-        for fragment
-        in retryable_fragments
+
+def merge_usage(target, source):
+    common_merge_usage(target, source)
+
+
+def get_completion_token_budget(input_tokens: int) -> int:
+    """Calculate the completion budget using shared logic."""
+    return common_completion_token_budget(
+        input_tokens=input_tokens,
+        target_max_length_ratio=TARGET_MAX_LENGTH_RATIO,
+        completion_token_margin=COMPLETION_TOKEN_MARGIN,
+        min_completion_tokens=MIN_COMPLETION_TOKENS,
+        max_completion_tokens=MAX_COMPLETION_TOKENS,
     )
 
 
-def empty_usage() -> Dict[str, int]:
-    return {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-
-
-def extract_usage(
-    response: Any,
-) -> Dict[str, int]:
-    """
-    Extract token usage from a Responses API response.
-
-    The output record keeps the historical prompt/completion naming
-    so it stays easy to compare with the previous Helsinki pipeline.
-    """
-    usage = empty_usage()
-
-    response_usage = getattr(
-        response,
-        "usage",
-        None,
-    )
-
-    if response_usage is None:
-        return usage
-
-    usage["prompt_tokens"] = int(
-        getattr(
-            response_usage,
-            "input_tokens",
-            0,
-        )
-        or 0
-    )
-
-    usage["completion_tokens"] = int(
-        getattr(
-            response_usage,
-            "output_tokens",
-            0,
-        )
-        or 0
-    )
-
-    usage["total_tokens"] = int(
-        getattr(
-            response_usage,
-            "total_tokens",
-            0,
-        )
-        or 0
-    )
-
-    details = getattr(
-        response_usage,
-        "output_tokens_details",
-        None,
-    )
-
-    if details is not None:
-        usage["reasoning_tokens"] = int(
-            getattr(
-                details,
-                "reasoning_tokens",
-                0,
-            )
-            or 0
-        )
-
-    return usage
-
-
-def merge_usage(
-    target: Dict[str, int],
-    source: Dict[str, int],
-) -> None:
-    for key in target:
-        target[key] += int(
-            source.get(
-                key,
-                0,
-            )
-            or 0
-        )
-
-
-def get_completion_token_budget(
-    input_tokens: int,
-) -> int:
-    """
-    Give the refinement enough room to preserve the full document.
-
-    This is only a maximum output budget; it does not force the model
-    to make the refined text 140% as long as the input.
-    """
-    requested = (
-        math.ceil(
-            input_tokens
-            * TARGET_MAX_LENGTH_RATIO
-        )
-        + COMPLETION_TOKEN_MARGIN
-    )
-
-    return max(
-        MIN_COMPLETION_TOKENS,
-        min(
-            requested,
-            MAX_COMPLETION_TOKENS,
-        ),
-    )
 
 
 def refine_chunk(
@@ -458,6 +172,7 @@ def refine_chunk(
     deployment: str,
     text: str,
     max_retries: int,
+    language: str = "en",
 ) -> Dict[str, Any]:
     input_tokens = count_tokens(
         text,
@@ -471,7 +186,8 @@ def refine_chunk(
     )
 
     instructions = (
-        build_fineweb_refinement_prompt()
+        build_refinement_prompt() if language == "es"
+        else build_fineweb_refinement_prompt()
     )
 
     last_error: Optional[
@@ -598,6 +314,7 @@ def refine_document(
     text: str,
     max_input_tokens: int,
     max_retries: int,
+    language: str = "en",
 ) -> Dict[str, Any]:
     chunks = split_text_into_chunks(
         text=text,
@@ -621,6 +338,7 @@ def refine_document(
             deployment=deployment,
             text=chunk,
             max_retries=max_retries,
+            language=language,
         )
 
         response_status = result[
@@ -1143,6 +861,7 @@ def refine_record_task(
     record: Dict[str, Any],
     max_input_tokens: int,
     max_retries: int,
+    language: str = "en",
 ) -> Dict[str, Any]:
     """
     Refine one record inside a worker thread.
@@ -1163,6 +882,7 @@ def refine_record_task(
             text=original_text,
             max_input_tokens=max_input_tokens,
             max_retries=max_retries,
+            language=language,
         )
 
         output_record = build_output_record(
@@ -1217,7 +937,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--input",
-        default=DEFAULT_INPUT,
+        default=None,
     )
 
 
@@ -1234,7 +954,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--output-dir",
-        default=DEFAULT_OUTPUT_DIR,
+        default=None,
     )
 
     parser.add_argument(
@@ -1280,7 +1000,22 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
     )
 
-    return parser.parse_args()
+    parser.add_argument(
+        "--language", choices=("en", "es"), default="en",
+        help="Refinement prompt language. Default: en.",
+    )
+    args = parser.parse_args()
+    if args.input is None:
+        args.input = (
+            "outputs/helsinki_spa_random_50000.jsonl"
+            if args.language == "es" else DEFAULT_INPUT
+        )
+    if args.output_dir is None:
+        args.output_dir = (
+            "outputs/helsinki_spa_refined_terra"
+            if args.language == "es" else DEFAULT_OUTPUT_DIR
+        )
+    return args
 
 
 def validate_args(
@@ -1706,6 +1441,7 @@ def main() -> None:
                     record,
                     args.max_input_tokens,
                     args.max_retries,
+                    language=args.language,
                 )
 
                 pending.append(

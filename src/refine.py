@@ -1,3 +1,16 @@
+from refinement_common import (
+    empty_usage as common_empty_usage,
+    extract_usage as common_extract_usage,
+    merge_usage as common_merge_usage,
+    get_completion_token_budget as common_completion_token_budget,
+    _find_natural_cut,
+    _largest_prefix_within_token_limit,
+    is_retryable_error,
+    normalize_text,
+    split_text_into_chunks,
+    utc_now_iso,
+)
+
 import argparse
 import json
 import math
@@ -14,13 +27,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from tqdm import tqdm
 
-from .azure_client import (
+from azure_client import (
     create_azure_client,
     get_deployment_name,
 )
-from .datasets import iter_records
-from .prompts import build_refinement_prompt
-from .token_utils import count_tokens
+from dataset_sources import iter_records
+from prompt_es import build_refinement_prompt
+from token_utils import count_tokens
 
 LANGUAGE_NAME = "Spanish"
 LANGUAGE_CODE = "spa"
@@ -54,15 +67,6 @@ RETRYABLE_DOCUMENT_STATUSES = {
 }
 
 
-def normalize_text(value: Any) -> str:
-    """Convert a value to safe text."""
-    if value is None:
-        return ""
-
-    if isinstance(value, str):
-        return value
-
-    return str(value)
 
 
 def build_refinement_messages(
@@ -92,212 +96,37 @@ def build_refinement_messages(
     ]
 
 
-def _find_natural_cut(text: str, minimum_position: int) -> int:
-    """
-    Find a natural boundary near the chunk end.
-
-    Priority:
-    1. Paragraph break.
-    2. Line break.
-    3. Sentence ending.
-    4. Word boundary.
-    """
-    separators = [
-        "\n\n",
-        "\n",
-        ". ",
-        "? ",
-        "! ",
-        " ",
-    ]
-
-    for separator in separators:
-        cut = text.rfind(
-            separator,
-            minimum_position,
-        )
-
-        if cut == -1:
-            continue
-
-        if separator == "\n\n":
-            return cut + 2
-
-        if separator == "\n":
-            return cut + 1
-
-        if separator in {". ", "? ", "! "}:
-            return cut + 1
-
-        if separator == " ":
-            return cut + 1
-
-    return -1
 
 
-def _largest_prefix_within_token_limit(
-    text: str,
-    max_tokens: int,
-    model: str,
-) -> int:
-    """Return the largest character prefix whose token count fits."""
-    low = 0
-    high = len(text)
-
-    while low < high:
-        middle = (low + high + 1) // 2
-
-        if count_tokens(text[:middle], model=model) <= max_tokens:
-            low = middle
-        else:
-            high = middle - 1
-
-    return low
 
 
-def split_text_into_chunks(
-    text: Any,
-    max_tokens: int,
-    model: str,
-) -> List[str]:
-    """
-    Split a document into token-bounded chunks without discarding content.
-
-    Cuts are moved backwards to a natural boundary when possible. If no
-    suitable boundary exists, the exact token-bounded prefix is used.
-    """
-    clean_text = normalize_text(text).strip()
-
-    if not clean_text:
-        return []
-
-    if max_tokens <= 0:
-        raise ValueError("max_tokens must be greater than zero.")
-
-    if count_tokens(clean_text, model=model) <= max_tokens:
-        return [clean_text]
-
-    chunks: List[str] = []
-    remaining = clean_text
-
-    while remaining:
-        if count_tokens(remaining, model=model) <= max_tokens:
-            chunks.append(remaining.strip())
-            break
-
-        prefix_length = _largest_prefix_within_token_limit(
-            text=remaining,
-            max_tokens=max_tokens,
-            model=model,
-        )
-
-        if prefix_length <= 0:
-            raise RuntimeError("Unable to create a chunk within the token limit.")
-
-        candidate = remaining[:prefix_length]
-        minimum_natural_position = int(len(candidate) * 0.70)
-
-        natural_cut = _find_natural_cut(
-            candidate,
-            minimum_natural_position,
-        )
-
-        cut_position = natural_cut if natural_cut > 0 else prefix_length
-
-        chunk = remaining[:cut_position].strip()
-
-        if not chunk:
-            chunk = remaining[:prefix_length].strip()
-            cut_position = prefix_length
-
-        chunks.append(chunk)
-        remaining = remaining[cut_position:].lstrip()
-
-    return chunks
 
 
-def is_retryable_error(exc: Exception) -> bool:
-    """Return True when an Azure/OpenAI error is likely transient."""
-    status_code = getattr(exc, "status_code", None)
-
-    if status_code in {408, 409, 429, 500, 502, 503, 504}:
-        return True
-
-    if status_code in {400, 401, 403, 404}:
-        return False
-
-    error_message = str(exc).lower()
-
-    retryable_fragments = [
-        "rate limit",
-        "timeout",
-        "timed out",
-        "temporarily unavailable",
-        "connection reset",
-        "connection aborted",
-        "service unavailable",
-        "internal server error",
-        "bad gateway",
-        "gateway timeout",
-    ]
-
-    return any(fragment in error_message for fragment in retryable_fragments)
 
 
-def _empty_usage() -> Dict[str, int]:
-    return {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "reasoning_tokens": 0,
-    }
+def _empty_usage():
+    return common_empty_usage()
 
 
-def _extract_usage(response: Any) -> Dict[str, int]:
-    """Extract token usage from an Azure/OpenAI response."""
-    usage = _empty_usage()
-    response_usage = getattr(response, "usage", None)
-
-    if response_usage is None:
-        return usage
-
-    usage["prompt_tokens"] = int(getattr(response_usage, "prompt_tokens", 0) or 0)
-    usage["completion_tokens"] = int(
-        getattr(response_usage, "completion_tokens", 0) or 0
-    )
-    usage["total_tokens"] = int(getattr(response_usage, "total_tokens", 0) or 0)
-
-    details = getattr(
-        response_usage,
-        "completion_tokens_details",
-        None,
-    )
-
-    if details is not None:
-        usage["reasoning_tokens"] = int(getattr(details, "reasoning_tokens", 0) or 0)
-
-    return usage
+def _extract_usage(response):
+    return common_extract_usage(response, "legacy")
 
 
-def _merge_usage(
-    target: Dict[str, int],
-    source: Dict[str, int],
-) -> None:
-    """Add source token usage into target."""
-    for key in target:
-        target[key] += int(source.get(key, 0) or 0)
+def _merge_usage(target, source):
+    common_merge_usage(target, source)
 
 
 def get_completion_token_budget(input_tokens: int) -> int:
-    """Reserve enough output for the requested 100%-140% refinement."""
-    requested = (
-        math.ceil(input_tokens * TARGET_MAX_LENGTH_RATIO) + COMPLETION_TOKEN_MARGIN
+    """Calculate the completion budget using shared logic."""
+    return common_completion_token_budget(
+        input_tokens=input_tokens,
+        target_max_length_ratio=TARGET_MAX_LENGTH_RATIO,
+        completion_token_margin=COMPLETION_TOKEN_MARGIN,
+        min_completion_tokens=MIN_COMPLETION_TOKENS,
+        max_completion_tokens=MAX_COMPLETION_TOKENS,
     )
 
-    return max(
-        MIN_COMPLETION_TOKENS,
-        min(requested, MAX_COMPLETION_TOKENS),
-    )
+
 
 
 def refine_text(
@@ -630,9 +459,6 @@ def write_jsonl_record(
     output_file.flush()
 
 
-def utc_now_iso() -> str:
-    """Return the current UTC time as an ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat()
 
 
 def get_default_output_directory(
@@ -749,8 +575,7 @@ def iter_records_from_subprocess(
 
     command = [
         sys.executable,
-        "-m",
-        "fineweb_edu_es.refine",
+        str(Path(__file__).resolve()),
         "--dataset",
         dataset_name,
         "--limit",

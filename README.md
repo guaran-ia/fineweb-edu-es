@@ -63,7 +63,7 @@ The datasets are loaded using `datasets.load_dataset()`.
 Example:
 
 ``` bash
-PYTHONPATH=src python -m fineweb_edu_es.refine \
+python src/refine.py \
   --dataset tokenhaven \
   --limit 100
 ```
@@ -583,7 +583,7 @@ begin from index zero.
 again.
 
 ``` bash
-PYTHONPATH=src python -m fineweb_edu_es.refine \
+python src/refine.py \
   --dataset tokenhaven \
   --limit 10 \
   --overwrite
@@ -602,7 +602,7 @@ should not be used.
 Before processing a large number of documents, run a small test:
 
 ``` bash
-PYTHONPATH=src python -m fineweb_edu_es.refine \
+python src/refine.py \
   --dataset tokenhaven \
   --limit 10
 ```
