@@ -1,6 +1,6 @@
 import json
 
-from fineweb_edu_es.filter import (
+from filter import (
     evaluate_record,
     read_jsonl,
 )

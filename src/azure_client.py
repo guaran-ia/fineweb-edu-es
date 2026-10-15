@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from openai import AzureOpenAI
 
 
-_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 
 _REQUIRED_AZURE_VARS = (
     "AZURE_ENDPOINT",

@@ -1,6 +1,6 @@
 import json
 
-from fineweb_edu_es.minhash_dedup import deduplicate_jsonl_files
+from minhash_dedup import deduplicate_jsonl_files
 
 
 def write_jsonl(path, records):
@@ -122,3 +122,36 @@ def test_deduplicates_inside_same_batch(tmp_path):
     assert len(duplicate_records) == 1
     assert duplicate_records[0]["id"] == "doc-2"
     assert duplicate_records[0]["duplicate_of"] == "doc-1"
+
+def test_deduplicate_jsonl_allows_current_directory_outputs(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+
+    records = [
+        {
+            "id": "doc1",
+            "text_original": "Este es un texto de prueba para detectar duplicados.",
+        },
+        {
+            "id": "doc2",
+            "text_original": "Este es un texto de prueba para detectar duplicados.",
+        },
+    ]
+
+    write_jsonl("input.jsonl", records)
+
+    deduplicate_jsonl_files(
+        input_paths=["input.jsonl"],
+        output_path="deduped.jsonl",
+        duplicates_path="duplicates.jsonl",
+        text_field="text_original",
+        threshold=0.8,
+        num_perm=128,
+        shingle_size=5,
+    )
+
+    assert (tmp_path / "deduped.jsonl").exists()
+    assert (tmp_path / "duplicates.jsonl").exists()
+    assert (tmp_path / "duplicates_report.json").exists()

@@ -1,3 +1,4 @@
+from pathlib import Path
 import csv
 import json
 import os
@@ -286,8 +287,7 @@ def run_main_in_subprocess() -> int:
 
     command = [
         sys.executable,
-        "-m",
-        "fineweb_edu_es.create_evaluation_sheet",
+        str(Path(__file__).resolve()),
     ]
 
     completed = subprocess.run(command, env=env, check=False)
